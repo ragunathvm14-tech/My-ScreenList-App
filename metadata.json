@@ -1,0 +1,6 @@
+{
+  "name": "My Screenlist",
+  "description": "Offline-first global movie, TV series, and franchise tracker with horizontal category carousels, regional banned cinema collections, multi-profile SHA-256 PIN locks, custom themes, and JSON backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
