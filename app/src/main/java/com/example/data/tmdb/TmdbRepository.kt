@@ -35,8 +35,16 @@ data class MediaItem(
 ) {
     val key: String get() = "${mediaType.wireValue}:$tmdbId"
     val year: String get() = releaseDate.take(4)
-    val posterUrl: String? get() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
-    val backdropUrl: String? get() = backdropPath?.let { "https://image.tmdb.org/t/p/w780$it" }
+    val posterUrl: String?
+        get() = posterPath?.let {
+            if (it.startsWith("http://") || it.startsWith("https://")) it
+            else "https://image.tmdb.org/t/p/w342$it"
+        }
+    val backdropUrl: String?
+        get() = backdropPath?.let {
+            if (it.startsWith("http://") || it.startsWith("https://")) it
+            else "https://image.tmdb.org/t/p/w780$it"
+        }
     val languageLabel: String get() = TmdbLanguages.displayNative(originalLanguage)
     val languageEnglish: String get() = TmdbLanguages.displayEnglish(originalLanguage)
 }
@@ -55,6 +63,7 @@ data class RichMediaDetail(
     val directorOrCreator: String = "",
     val cast: List<CastMember> = emptyList(),
     val trailerYoutubeKey: String? = null,
+    val trailerDirectUrl: String? = null,
     val trailerTitle: String? = null,
     val providersStream: List<OttProvider> = emptyList(),
     val providersRent: List<OttProvider> = emptyList(),
@@ -130,8 +139,16 @@ data class FranchiseCollectionResult(
     val backdropPath: String? = null,
     val parts: List<MediaItem> = emptyList()
 ) {
-    val posterUrl: String? get() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
-    val backdropUrl: String? get() = backdropPath?.let { "https://image.tmdb.org/t/p/w780$it" }
+    val posterUrl: String?
+        get() = posterPath?.let {
+            if (it.startsWith("http://") || it.startsWith("https://")) it
+            else "https://image.tmdb.org/t/p/w342$it"
+        }
+    val backdropUrl: String?
+        get() = backdropPath?.let {
+            if (it.startsWith("http://") || it.startsWith("https://")) it
+            else "https://image.tmdb.org/t/p/w780$it"
+        }
 }
 
 data class CategoryRecommendationShelf(
@@ -149,11 +166,18 @@ object TmdbLanguages {
         "ml" to "മലയാളം",
         "te" to "తెలుగు",
         "kn" to "ಕನ್ನಡ",
+        "bn" to "বাংলা",
+        "mr" to "मराठी",
+        "pa" to "ਪੰਜਾਬੀ",
         "ko" to "Korean",
         "ja" to "Japanese",
+        "zh" to "Chinese",
+        "th" to "Thai",
         "fr" to "French",
         "es" to "Spanish",
         "de" to "German",
+        "it" to "Italian",
+        "tr" to "Turkish",
         "en" to "English"
     )
     private val englishMap = mapOf(
@@ -162,11 +186,18 @@ object TmdbLanguages {
         "ml" to "Malayalam",
         "te" to "Telugu",
         "kn" to "Kannada",
+        "bn" to "Bengali",
+        "mr" to "Marathi",
+        "pa" to "Punjabi",
         "ko" to "Korean",
         "ja" to "Japanese",
+        "zh" to "Chinese",
+        "th" to "Thai",
         "fr" to "French",
         "es" to "Spanish",
         "de" to "German",
+        "it" to "Italian",
+        "tr" to "Turkish",
         "en" to "English"
     )
     val filterOptions = listOf(
@@ -751,11 +782,39 @@ class TmdbRepository {
         .build()
         .create(TmdbService::class.java)
 
+    private val freeCatalog = FreeOnlineCatalog()
+
+    @Volatile
+    private var customApiKeyOverride: String = ""
+
+    private val buildConfigApiKey: String
+        get() = runCatching {
+            BuildConfig::class.java.getField("TMDB_API_KEY").get(null) as? String
+        }.getOrNull().orEmpty().trim()
+
+    fun setCustomApiKey(key: String) {
+        customApiKeyOverride = key.trim()
+    }
+
+    val isUsingCustomKey: Boolean
+        get() = customApiKeyOverride.length >= 16
+
     val apiKey: String
-        get() = BuildConfig.TMDB_API_KEY.trim()
+        get() = customApiKeyOverride.ifBlank { buildConfigApiKey }
 
     val isApiKeyConfigured: Boolean
         get() = apiKey.isNotBlank() && apiKey != "MY_TMDB_API_KEY" && apiKey.length >= 16
+
+    suspend fun validateApiKey(candidate: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val clean = candidate.trim()
+        if (clean.length < 16) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a valid TMDB API key."))
+        }
+        runCatching {
+            val resp = service.getTrending("movie", clean, 1)
+            if (resp.results.isEmpty()) error("TMDB returned empty response.")
+        }
+    }
 
     suspend fun fetchCategory(
         spec: HomeCategorySpec,
@@ -764,7 +823,7 @@ class TmdbRepository {
         filterAdult: Boolean = true
     ): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
         if (!isApiKeyConfigured) {
-            return@withContext Result.failure(IllegalStateException("TMDB_API_KEY is not configured in AI Studio Secrets."))
+            return@withContext freeCatalog.fetchCategory(spec, overrideType, page, filterAdult)
         }
         if (filterAdult && spec.isAdultCategory) {
             return@withContext Result.success(emptyList())
@@ -833,7 +892,7 @@ class TmdbRepository {
     suspend fun fetchCuratedFranchises(
         filterAdult: Boolean = true
     ): Result<List<FranchiseCollectionResult>> = withContext(Dispatchers.IO) {
-        if (!isApiKeyConfigured) return@withContext Result.success(emptyList())
+        if (!isApiKeyConfigured) return@withContext freeCatalog.fetchCuratedFranchises(filterAdult)
         runCatching {
             coroutineScope {
                 HomeCategories.CURATED_FRANCHISES.map { (id, fallbackName) ->
@@ -864,7 +923,7 @@ class TmdbRepository {
         filterAdult: Boolean = true
     ): Result<List<FranchiseCollectionResult>> = withContext(Dispatchers.IO) {
         if (!isApiKeyConfigured) {
-            return@withContext Result.failure(IllegalStateException("TMDB_API_KEY is not configured in AI Studio Secrets."))
+            return@withContext freeCatalog.searchFranchises(query, filterAdult)
         }
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext fetchCuratedFranchises(filterAdult)
@@ -925,7 +984,10 @@ class TmdbRepository {
         excludeKeys: Set<String>,
         filterAdult: Boolean = true
     ): Result<List<CategoryRecommendationShelf>> = withContext(Dispatchers.IO) {
-        if (!isApiKeyConfigured || savedItems.isEmpty()) return@withContext Result.success(emptyList())
+        if (!isApiKeyConfigured) {
+            return@withContext freeCatalog.fetchCategoryRecommendations(savedItems, excludeKeys, filterAdult)
+        }
+        if (savedItems.isEmpty()) return@withContext Result.success(emptyList())
         runCatching {
             coroutineScope {
                 // Enrich up to 4 items that were saved before genreIds tracking existed
@@ -1006,7 +1068,10 @@ class TmdbRepository {
         excludeKeys: Set<String>,
         filterAdult: Boolean = true
     ): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
-        if (!isApiKeyConfigured) return@withContext Result.success(emptyList())
+        if (!isApiKeyConfigured) {
+            return@withContext freeCatalog.fetchCategoryRecommendations(seeds, excludeKeys, filterAdult)
+                .map { shelves -> shelves.flatMap { it.items }.distinctBy { it.key }.take(18) }
+        }
         if (seeds.isEmpty()) return@withContext Result.success(emptyList())
         runCatching {
             val collected = mutableListOf<MediaItem>()
@@ -1045,7 +1110,13 @@ class TmdbRepository {
         page: Int = 1
     ): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
         if (!isApiKeyConfigured) {
-            return@withContext Result.failure(IllegalStateException("TMDB_API_KEY is not configured in AI Studio Secrets."))
+            return@withContext freeCatalog.search(
+                query = query,
+                mediaTypeFilter = mediaTypeFilter,
+                languageIso = languageIso,
+                genreId = genreId,
+                filterAdult = filterAdult
+            )
         }
         runCatching {
             val includeAdult = !filterAdult || ageRating.equals("Adult", ignoreCase = true) || ageRating == "18+"
@@ -1127,7 +1198,7 @@ class TmdbRepository {
         countryCode: String = "IN"
     ): Result<RichMediaDetail> = withContext(Dispatchers.IO) {
         if (!isApiKeyConfigured) {
-            return@withContext Result.failure(IllegalStateException("TMDB_API_KEY is not configured in AI Studio Secrets."))
+            return@withContext freeCatalog.fetchDetail(tmdbId, mediaType)
         }
         runCatching {
             val dto = if (mediaType == TmdbMediaType.MOVIE) {
@@ -1248,7 +1319,7 @@ class TmdbRepository {
         filterAdult: Boolean = false
     ): Result<OttHubData> = withContext(Dispatchers.IO) {
         if (!isApiKeyConfigured) {
-            return@withContext Result.failure(IllegalStateException("TMDB_API_KEY not configured."))
+            return@withContext freeCatalog.fetchOttHub(platform, filterAdult)
         }
         runCatching {
             val baseParams = mapOf(
@@ -1314,7 +1385,7 @@ class TmdbRepository {
 
     suspend fun fetchSeasonEpisodes(tvId: Int, seasonNumber: Int): Result<List<TmdbEpisodeDto>> =
         withContext(Dispatchers.IO) {
-            if (!isApiKeyConfigured) return@withContext Result.failure(IllegalStateException("Missing TMDB API key"))
+            if (!isApiKeyConfigured) return@withContext freeCatalog.fetchSeasonEpisodes(tvId, seasonNumber)
             runCatching { service.getSeasonDetail(tvId, seasonNumber, apiKey).episodes }
         }
 

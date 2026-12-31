@@ -62,7 +62,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.MovieNoteEntity
+import com.example.data.MovieStickerAttachment
+import com.example.data.NoteCodec
 import com.example.data.ProfileEntity
+import com.example.data.StickerStyle
 import com.example.data.tmdb.HomeCategorySpec
 import com.example.data.tmdb.MediaItem
 import com.example.ui.MainViewModel
@@ -70,20 +74,25 @@ import com.example.ui.components.MassLaunchSplash
 import com.example.ui.components.MovieRiftEntryAnimation
 import com.example.ui.components.PinKeypadDialog
 import com.example.ui.components.ProfileAvatar
+import com.example.ui.components.VaultDialogMode
+import com.example.ui.components.VaultPasswordDialog
 import com.example.ui.screens.CategoryGridScreen
 import com.example.ui.screens.CollectionScreenV2
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExploreScreenV2
 import com.example.ui.screens.HelpSettingsScreen
+import com.example.ui.screens.NoteEditorScreen
+import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.OttDetailScreen
 import com.example.ui.screens.ProfilePhotoDialog
 import com.example.ui.theme.ScreenlistTheme
 import kotlinx.coroutines.launch
 
-// Only 2 bottom navigation tabs: Explore & My Collection (Settings opens via top-right ProfileAvatar!)
+// 3 bottom navigation tabs: Explore, My Collection & Notes (Settings opens via top-right ProfileAvatar!)
 enum class ScreenlistTab(val route: String, val label: String) {
     EXPLORE("explore", "Explore"),
-    COLLECTION("collection", "My Collection")
+    COLLECTION("collection", "Collection"),
+    NOTES("notes", "Notes")
 }
 
 class MainActivity : ComponentActivity() {
@@ -119,12 +128,75 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
     var pinChallengeProfile by remember { mutableStateOf<ProfileEntity?>(null) }
     var pinChallengeError by remember { mutableStateOf<String?>(null) }
     var riftTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var activeNote by remember { mutableStateOf<MovieNoteEntity?>(null) }
+    var openPickerForActiveNote by remember { mutableStateOf(false) }
+
+    // Centralized Vault password gate for Hidden Notes & Hidden Collections
+    var vaultDialogMode by remember { mutableStateOf<VaultDialogMode?>(null) }
+    var vaultDialogError by remember { mutableStateOf<String?>(null) }
+    var vaultPendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val requestUnlockVault: (() -> Unit) -> Unit = { onUnlocked ->
+        when {
+            !state.hasVaultPassword -> {
+                vaultDialogError = null
+                vaultPendingAction = onUnlocked
+                vaultDialogMode = VaultDialogMode.SETUP
+            }
+            state.isVaultUnlocked -> onUnlocked()
+            else -> {
+                vaultDialogError = null
+                vaultPendingAction = onUnlocked
+                vaultDialogMode = VaultDialogMode.UNLOCK
+            }
+        }
+    }
+
+    val requireVaultSetup: (() -> Unit) -> Unit = { onReady ->
+        if (state.hasVaultPassword) {
+            onReady()
+        } else {
+            vaultDialogError = null
+            vaultPendingAction = onReady
+            vaultDialogMode = VaultDialogMode.SETUP
+        }
+    }
 
     // Hoisted scroll states stay permanently attached because Scaffold never unmounts!
     // Going into a movie / category / OTT / settings and pressing Back returns to the EXACT scroll spot.
     val exploreListState = rememberLazyListState()
     val collectionListState = rememberLazyListState()
+    val notesListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+
+    val createNewNote: (Boolean) -> Unit = { withWatched ->
+        val profileId = state.activeProfile?.id ?: "default"
+        val now = System.currentTimeMillis()
+        val initialStickers = if (withWatched) {
+            state.watchedList.map { (item, entry) ->
+                MovieStickerAttachment(
+                    mediaKey = item.key,
+                    tmdbId = item.tmdbId,
+                    mediaType = item.mediaType.wireValue,
+                    title = item.title,
+                    posterUrl = item.posterUrl,
+                    addedDateMillis = entry.watchDateMillis ?: entry.updatedAtMillis,
+                    style = StickerStyle.CUTOUT.id,
+                    tiltDeg = NoteCodec.deterministicTilt(item.key),
+                    isWatched = true
+                )
+            }
+        } else emptyList()
+        openPickerForActiveNote = withWatched && initialStickers.isEmpty()
+        activeNote = MovieNoteEntity(
+            profileId = profileId,
+            title = if (withWatched) "My Watched Movies" else "",
+            tag = if (withWatched) "Watched Log" else "Personal",
+            stickersJson = NoteCodec.encodeStickers(initialStickers),
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -180,7 +252,7 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Image(
-                                    painter = painterResource(id = R.drawable.screenlist_app_icon_1798662691492),
+                                    painter = painterResource(id = R.drawable.loki_tree_app_icon_1798713772535),
                                     contentDescription = "My Screenlist icon",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -302,9 +374,35 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                                 listState = collectionListState,
                                 onCreateCollection = vm::createCollection,
                                 onRenameCollection = vm::renameCollection,
+                                onUpdateCollection = vm::updateCollection,
+                                onToggleHideCollection = vm::toggleHideCollection,
+                                onAddTitleToCollection = vm::addTitleToCollection,
+                                onRemoveTitleFromCollection = vm::removeFromCollection,
                                 onDeleteCollection = vm::deleteCollection,
                                 onRefreshRecommendations = vm::loadRecommendations,
-                                onItemClick = openDetailWithRift
+                                onItemClick = openDetailWithRift,
+                                onCreateStickerNote = {
+                                    currentTab = ScreenlistTab.NOTES
+                                    createNewNote(true)
+                                },
+                                onRequestUnlockVault = requestUnlockVault,
+                                onRequireVaultSetup = requireVaultSetup,
+                                onLockVault = vm::lockVault
+                            )
+
+                            ScreenlistTab.NOTES -> NotesScreen(
+                                state = state,
+                                listState = notesListState,
+                                onOpenNote = { note ->
+                                    openPickerForActiveNote = false
+                                    activeNote = note
+                                },
+                                onCreateNote = createNewNote,
+                                onTogglePin = vm::togglePinNote,
+                                onToggleArchive = vm::toggleArchiveNote,
+                                onToggleHide = vm::toggleHideNote,
+                                onRequestUnlockVault = requestUnlockVault,
+                                onLockVault = vm::lockVault
                             )
                         }
                     }
@@ -386,7 +484,10 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                             onSaveMemberships = { status, colIds -> vm.saveWatchMemberships(currentDetail.item, status, colIds) },
                             onCreateCollection = { name -> vm.createCollection(name) },
                             offlineSaveEnabled = state.offlineSaveEnabled,
-                            onToggleOfflineSave = vm::setOfflineSaveEnabled
+                            onToggleOfflineSave = vm::setOfflineSaveEnabled,
+                            onSaveManualCutout = { mediaItem, bitmap ->
+                                vm.saveManualCutoutToWatchedNote(mediaItem, bitmap)
+                            }
                         )
                     }
                 }
@@ -423,13 +524,58 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                             },
                             onSetThemeMode = vm::setThemeMode,
                             onSetAccentPreset = vm::setAccentPreset,
+                            onManageVaultPassword = {
+                                vaultDialogError = null
+                                vaultPendingAction = null
+                                vaultDialogMode = if (state.hasVaultPassword) VaultDialogMode.CHANGE else VaultDialogMode.SETUP
+                            },
                             onSetOfflineSaveEnabled = vm::setOfflineSaveEnabled,
+                            onApplyTmdbApiKey = { key ->
+                                vm.applyTmdbApiKey(key)
+                                coroutineScope.launch {
+                                    exploreListState.scrollToItem(0)
+                                }
+                            },
+                            onUseFreeCatalog = {
+                                vm.clearCustomTmdbApiKey()
+                                coroutineScope.launch {
+                                    exploreListState.scrollToItem(0)
+                                }
+                            },
                             onExportJson = vm::exportBackupJson,
                             onPreviewImport = vm::previewBackupImport,
                             onConfirmImport = vm::confirmImport,
                             onDismissImport = vm::dismissImportPreview,
                             onNotify = vm::showSnack,
                             showBackButton = true
+                        )
+                    }
+                }
+
+                // Overlay 5: Full-screen Note & Movie Sticker Editor
+                AnimatedVisibility(
+                    visible = activeNote != null,
+                    enter = slideInVertically(tween(240)) { it / 6 } + fadeIn(tween(180)),
+                    exit = slideOutVertically(tween(180)) { it / 6 } + fadeOut(tween(150))
+                ) {
+                    activeNote?.let { note ->
+                        NoteEditorScreen(
+                            initialNote = note,
+                            state = state,
+                            onSave = vm::saveNote,
+                            onClose = {
+                                activeNote = null
+                                openPickerForActiveNote = false
+                            },
+                            onDelete = vm::deleteNote,
+                            onDuplicate = vm::duplicateNote,
+                            onOpenMovieDetail = openDetailWithRift,
+                            onSaveStickerCrop = { key, bmp, onSaved ->
+                                vm.saveStickerCrop(key, bmp, onSaved)
+                            },
+                            onRequireVaultSetup = requireVaultSetup,
+                            onNotify = vm::showSnack,
+                            openStickerPickerOnStart = openPickerForActiveNote
                         )
                     }
                 }
@@ -483,6 +629,59 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                     } else {
                         pinChallengeError = "Incorrect PIN. Try again."
                     }
+                }
+            )
+        }
+
+        vaultDialogMode?.let { mode ->
+            VaultPasswordDialog(
+                mode = mode,
+                errorMessage = vaultDialogError,
+                onDismiss = {
+                    vaultDialogMode = null
+                    vaultDialogError = null
+                    vaultPendingAction = null
+                },
+                onSubmitSetup = { password ->
+                    vm.setVaultPassword(password) { ok ->
+                        if (ok) {
+                            val pending = vaultPendingAction
+                            vaultDialogMode = null
+                            vaultDialogError = null
+                            vaultPendingAction = null
+                            pending?.invoke()
+                        } else {
+                            vaultDialogError = "Password must be at least 4 characters."
+                        }
+                    }
+                },
+                onSubmitUnlock = { password ->
+                    vm.unlockVault(password) { ok ->
+                        if (ok) {
+                            val pending = vaultPendingAction
+                            vaultDialogMode = null
+                            vaultDialogError = null
+                            vaultPendingAction = null
+                            pending?.invoke()
+                        } else {
+                            vaultDialogError = "Incorrect password. Try again."
+                        }
+                    }
+                },
+                onSubmitChange = { oldPass, newPass ->
+                    vm.changeVaultPassword(oldPass, newPass) { ok ->
+                        if (ok) {
+                            vaultDialogMode = null
+                            vaultDialogError = null
+                        } else {
+                            vaultDialogError = "Current password is incorrect."
+                        }
+                    }
+                },
+                onRemovePassword = {
+                    vm.clearVaultPassword()
+                    vaultDialogMode = null
+                    vaultDialogError = null
                 }
             )
         }

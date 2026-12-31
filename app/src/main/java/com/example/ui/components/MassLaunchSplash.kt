@@ -119,7 +119,7 @@ fun MassLaunchSplash(
             }
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF1A1040), Color(0xFF090616), Color(0xFF030208)),
+                    colors = listOf(Color(0xFF0A3327), Color(0xFF041A14), Color(0xFF020907)),
                     radius = 1200f
                 )
             )
@@ -130,18 +130,18 @@ fun MassLaunchSplash(
             ),
         contentAlignment = Alignment.Center
     ) {
-        // Rotating prism energy rays & shockwave rings
+        // Rotating emerald & golden timeline energy rays & shockwave rings
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width * 0.5f
             val cy = size.height * 0.46f
             val maxR = size.minDimension * 0.72f
 
-            // Ambient radial halo
+            // Ambient golden-emerald halo
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color(0xFFB86BFF).copy(alpha = 0.36f * glowPulse.coerceAtMost(1.1f)),
-                        Color(0xFF2DE2E6).copy(alpha = 0.18f),
+                        Color(0xFFFFC847).copy(alpha = 0.34f * glowPulse.coerceAtMost(1.1f)),
+                        Color(0xFF00C875).copy(alpha = 0.22f),
                         Color.Transparent
                     ),
                     center = Offset(cx, cy),
@@ -151,15 +151,15 @@ fun MassLaunchSplash(
                 center = Offset(cx, cy)
             )
 
-            // Sweeping prism rays
+            // Sweeping golden & emerald rays
             for (i in 0 until 12) {
                 val angle = (spin + i * 30f) * PI.toFloat() / 180f
                 val rInner = maxR * 0.24f
                 val rOuter = maxR * (if (i % 2 == 0) 0.85f else 0.6f)
                 val col = when (i % 3) {
-                    0 -> Color(0xFFB86BFF)
-                    1 -> Color(0xFF2DE2E6)
-                    else -> Color(0xFFFFC847)
+                    0 -> Color(0xFFFFC847)
+                    1 -> Color(0xFF10B981)
+                    else -> Color(0xFFFFE082)
                 }
                 drawLine(
                     color = col.copy(alpha = 0.24f),
@@ -180,20 +180,20 @@ fun MassLaunchSplash(
                     style = Stroke(width = 6f * (1f - wave1) + 1f)
                 )
                 drawCircle(
-                    color = Color(0xFF2DE2E6).copy(alpha = (1f - wave1) * 0.7f),
+                    color = Color(0xFF10B981).copy(alpha = (1f - wave1) * 0.72f),
                     radius = (wave1 * 0.72f) * maxR,
                     center = Offset(cx, cy),
                     style = Stroke(width = 4f * (1f - wave1) + 1f)
                 )
             }
 
-            // Floating gold & cyan sparks
+            // Floating gold & emerald sparks
             for (i in 0 until 20) {
                 val a = (i * 18f + spin * 0.65f) * PI.toFloat() / 180f
                 val r = maxR * (0.28f + (i % 5) * 0.11f) * (0.85f + shockwave.value * 0.28f)
                 val px = cx + cos(a) * r
                 val py = cy + sin(a) * r
-                val dotColor = if (i % 2 == 0) Color(0xFFFFC847) else Color(0xFF2DE2E6)
+                val dotColor = if (i % 2 == 0) Color(0xFFFFC847) else Color(0xFF34D399)
                 drawCircle(
                     color = dotColor.copy(alpha = 0.75f * titleAlpha.value.coerceAtLeast(0.35f)),
                     radius = 2.8f + (i % 3) * 1.4f,
@@ -218,7 +218,7 @@ fun MassLaunchSplash(
                     .clip(RoundedCornerShape(32.dp))
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.screenlist_app_icon_1798662691492),
+                    painter = painterResource(id = R.drawable.loki_tree_app_icon_1798713772535),
                     contentDescription = "My Screenlist",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -229,7 +229,7 @@ fun MassLaunchSplash(
 
             Text(
                 text = "MY SCREENLIST",
-                color = Color(0xFFFAF8FF),
+                color = Color(0xFFFFFBF0),
                 fontSize = 26.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 3.2.sp,

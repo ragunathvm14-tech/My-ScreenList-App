@@ -123,6 +123,7 @@ data class CustomCollectionEntity(
     val isPinned: Boolean = false,
     val isHidden: Boolean = false,
     val isAdultOnly: Boolean = false,
+    val colorKey: String = "default",
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 

@@ -126,7 +126,29 @@ interface ScreenlistDao {
     @Query("DELETE FROM collection_items WHERE collectionId = :collectionId")
     suspend fun deleteAllItemsInCollection(collectionId: String)
 
+    // Movie Notes & Sticker Scrapbook
+    @Query("SELECT * FROM movie_notes WHERE profileId = :profileId ORDER BY isPinned DESC, updatedAtMillis DESC")
+    fun observeNotes(profileId: String): Flow<List<MovieNoteEntity>>
+
+    @Query("SELECT * FROM movie_notes")
+    suspend fun getAllNotes(): List<MovieNoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNote(note: MovieNoteEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNotes(notes: List<MovieNoteEntity>)
+
+    @Query("DELETE FROM movie_notes WHERE id = :noteId")
+    suspend fun deleteNote(noteId: String)
+
+    @Query("DELETE FROM movie_notes WHERE profileId = :profileId")
+    suspend fun deleteAllNotesForProfile(profileId: String)
+
     // Backup replace cleanup
+    @Query("DELETE FROM movie_notes")
+    suspend fun clearNotes()
+
     @Query("DELETE FROM collection_items")
     suspend fun clearCollectionItems()
 

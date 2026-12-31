@@ -251,7 +251,7 @@ fun OttDetailScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 MiniReelSparkle(accentColor = brandAccent)
-                                Text("No regional TMDB listings yet", color = colors.onSurfaceVariant)
+                                Text("No online listings found yet", color = colors.onSurfaceVariant)
                             }
                         }
                     }

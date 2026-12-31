@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.tmdb.MediaItem
 import com.example.model.WatchStatus
+import com.example.security.PinHasher
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,9 @@ class ScreenlistRepository(
 ) {
     private val activeProfileKey = stringPreferencesKey("active_profile_id")
     private val offlineSaveKey = booleanPreferencesKey("offline_save_enabled")
+    private val customTmdbApiKeyKey = stringPreferencesKey("custom_tmdb_api_key")
+    private val vaultPassSaltKey = stringPreferencesKey("vault_pass_salt")
+    private val vaultPassHashKey = stringPreferencesKey("vault_pass_hash")
 
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -42,9 +46,47 @@ class ScreenlistRepository(
     val savedTitlesFlow: Flow<List<SavedTitleEntity>> = dao.observeSavedTitles()
     val activeProfileIdFlow: Flow<String?> = context.screenlistPrefs.data.map { it[activeProfileKey] }
     val offlineSaveEnabledFlow: Flow<Boolean> = context.screenlistPrefs.data.map { it[offlineSaveKey] ?: false }
+    val customTmdbApiKeyFlow: Flow<String> = context.screenlistPrefs.data.map { it[customTmdbApiKeyKey].orEmpty() }
+    val hasVaultPasswordFlow: Flow<Boolean> = context.screenlistPrefs.data.map {
+        !it[vaultPassSaltKey].isNullOrBlank() && !it[vaultPassHashKey].isNullOrBlank()
+    }
+
+    suspend fun setVaultPassword(password: String) {
+        val clean = password.trim()
+        require(clean.length >= 4) { "Password must be at least 4 characters." }
+        val salted = PinHasher.hashPin(clean)
+        context.screenlistPrefs.edit { prefs ->
+            prefs[vaultPassSaltKey] = salted.saltBase64
+            prefs[vaultPassHashKey] = salted.hashBase64
+        }
+    }
+
+    suspend fun verifyVaultPassword(password: String): Boolean {
+        val prefs = context.screenlistPrefs.data.first()
+        return PinHasher.verifyPin(
+            pin = password.trim(),
+            saltBase64 = prefs[vaultPassSaltKey],
+            hashBase64 = prefs[vaultPassHashKey]
+        )
+    }
+
+    suspend fun clearVaultPassword() {
+        context.screenlistPrefs.edit { prefs ->
+            prefs.remove(vaultPassSaltKey)
+            prefs.remove(vaultPassHashKey)
+        }
+    }
 
     suspend fun setOfflineSaveEnabled(enabled: Boolean) {
         context.screenlistPrefs.edit { it[offlineSaveKey] = enabled }
+    }
+
+    suspend fun setCustomTmdbApiKey(key: String) {
+        val clean = key.trim()
+        context.screenlistPrefs.edit { prefs ->
+            if (clean.isBlank()) prefs.remove(customTmdbApiKeyKey)
+            else prefs[customTmdbApiKeyKey] = clean
+        }
     }
 
     fun observeWatchEntries(profileId: String): Flow<List<WatchEntryEntity>> =
@@ -58,6 +100,17 @@ class ScreenlistRepository(
 
     fun observeCollectionItems(profileId: String): Flow<List<CollectionItemEntity>> =
         dao.observeCollectionItemsForProfile(profileId)
+
+    fun observeNotes(profileId: String): Flow<List<MovieNoteEntity>> =
+        dao.observeNotes(profileId)
+
+    suspend fun saveNote(note: MovieNoteEntity) {
+        dao.upsertNote(note.copy(updatedAtMillis = System.currentTimeMillis()))
+    }
+
+    suspend fun deleteNote(noteId: String) {
+        dao.deleteNote(noteId)
+    }
 
     suspend fun ensureDefaultProfile(): ProfileEntity {
         val existing = dao.getAllProfiles()
@@ -79,7 +132,7 @@ class ScreenlistRepository(
             preferredSeriesLanguagesCsv = "ta,en,ko",
             interfaceLanguage = "English",
             themeMode = "dark",
-            accentPreset = "purple",
+            accentPreset = "emerald",
             ageFilterEnabled = false,
             isOwner = true
         )
@@ -135,6 +188,24 @@ class ScreenlistRepository(
             }
             if (scaled !== original) scaled.recycle()
             original.recycle()
+            outFile.absolutePath
+        }
+    }
+
+    /**
+     * Saves a manually cropped movie-name sticker PNG safely inside internal app storage.
+     * Confines the resolved path strictly under filesDir/stickers/.
+     */
+    suspend fun saveStickerCropBitmap(mediaKey: String, bitmap: Bitmap): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val stickersDir = File(context.filesDir, "stickers").apply { mkdirs() }
+            val safeName = "sticker_${(mediaKey.hashCode().toUInt().toString(16))}_${System.currentTimeMillis()}.png"
+            val outFile = File(stickersDir, safeName).canonicalFile
+            val baseCanonical = stickersDir.canonicalFile.path + File.separator
+            require(outFile.path.startsWith(baseCanonical)) { "Invalid sticker path" }
+            FileOutputStream(outFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+            }
             outFile.absolutePath
         }
     }
@@ -226,6 +297,20 @@ class ScreenlistRepository(
 
     suspend fun renameCollection(collection: CustomCollectionEntity, newName: String) {
         dao.upsertCollection(collection.copy(name = newName.trim()))
+    }
+
+    suspend fun updateCollection(collection: CustomCollectionEntity) {
+        dao.upsertCollection(
+            collection.copy(
+                name = collection.name.trim(),
+                description = collection.description.trim()
+            )
+        )
+    }
+
+    suspend fun addTitleToCollection(collectionId: String, item: MediaItem) {
+        saveTitleToOfflineCache(item)
+        dao.upsertCollectionItem(CollectionItemEntity(collectionId = collectionId, titleId = item.key))
     }
 
     suspend fun deleteCollection(collectionId: String) {
@@ -333,7 +418,9 @@ class ScreenlistRepository(
     fun getLocalStorageSummaryKb(): Long {
         val dbFile = context.getDatabasePath("my_screenlist_v6.db")
         val avatarsDir = File(context.filesDir, "avatars")
+        val stickersDir = File(context.filesDir, "stickers")
         val avatarsSize = avatarsDir.listFiles()?.sumOf { it.length() } ?: 0L
-        return (dbFile.length() + avatarsSize) / 1024L
+        val stickersSize = stickersDir.listFiles()?.sumOf { it.length() } ?: 0L
+        return (dbFile.length() + avatarsSize + stickersSize) / 1024L
     }
 }

@@ -22,23 +22,36 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.StickyNote2
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.CustomCollectionEntity
+import com.example.data.NoteColorTheme
 import com.example.data.WatchEntryEntity
 import com.example.data.tmdb.MediaItem
 import com.example.ui.AppUiState
@@ -91,9 +105,17 @@ fun CollectionScreenV2(
     listState: LazyListState = rememberLazyListState(),
     onCreateCollection: (String, String) -> Unit,
     onRenameCollection: (CustomCollectionEntity, String) -> Unit,
+    onUpdateCollection: (CustomCollectionEntity) -> Unit = {},
+    onToggleHideCollection: (CustomCollectionEntity) -> Unit = {},
+    onAddTitleToCollection: (String, MediaItem) -> Unit = { _, _ -> },
+    onRemoveTitleFromCollection: (String, String) -> Unit = { _, _ -> },
     onDeleteCollection: (String) -> Unit,
     onRefreshRecommendations: () -> Unit,
     onItemClick: (MediaItem) -> Unit,
+    onCreateStickerNote: () -> Unit = {},
+    onRequestUnlockVault: (onUnlocked: () -> Unit) -> Unit = {},
+    onRequireVaultSetup: (onReady: () -> Unit) -> Unit = { it() },
+    onLockVault: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -102,6 +124,13 @@ fun CollectionScreenV2(
     var titleFilter by remember { mutableStateOf("") }
     var showCreateColDialog by remember { mutableStateOf(false) }
     var editColTarget by remember { mutableStateOf<CustomCollectionEntity?>(null) }
+    var showHiddenCollections by remember { mutableStateOf(false) }
+
+    val effectiveShowHidden = showHiddenCollections && state.isVaultUnlocked
+    val hiddenCollections = remember(state.customCollections) { state.customCollections.filter { it.isHidden } }
+    val displayedCollections = remember(state.customCollections, effectiveShowHidden) {
+        state.customCollections.filter { it.isHidden == effectiveShowHidden }
+    }
 
     val matchesQuery: (MediaItem) -> Boolean = { item ->
         titleFilter.isBlank() || item.title.contains(titleFilter.trim(), ignoreCase = true)
@@ -163,20 +192,49 @@ fun CollectionScreenV2(
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column {
-                        Text(
-                            text = "MY LIBRARY",
-                            color = colors.primary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.4.sp
-                        )
-                        Text(
-                            text = "My Collection",
-                            color = colors.onBackground,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "MY LIBRARY",
+                                color = colors.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp
+                            )
+                            Text(
+                                text = "My Collection",
+                                color = colors.onBackground,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCreateStickerNote,
+                            border = BorderStroke(1.dp, colors.primary),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("collection_sticker_note_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.StickyNote2,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Sticker Note",
+                                color = colors.onBackground,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
 
                     OutlinedTextField(
@@ -270,7 +328,7 @@ fun CollectionScreenV2(
                 )
             }
 
-            // 5. Custom Collections (category name overlaid on cover poster + single Edit button)
+            // 5. Custom Collections (category name overlaid on cover poster + single Edit button + Hidden Vault!)
             item(key = "custom_cols_heading") {
                 Row(
                     modifier = Modifier
@@ -279,28 +337,91 @@ fun CollectionScreenV2(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Custom Collections (${state.customCollections.size})",
-                        color = colors.onBackground,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(
-                        onClick = { showCreateColDialog = true },
-                        modifier = Modifier.testTag("add_custom_collection_icon")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = "Create custom collection",
-                            tint = colors.primary
+                        Text(
+                            text = if (effectiveShowHidden) "Hidden Collections (${displayedCollections.size})" else "Custom Collections (${displayedCollections.size})",
+                            color = colors.onBackground,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
                         )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                if (effectiveShowHidden) {
+                                    showHiddenCollections = false
+                                    onLockVault()
+                                } else {
+                                    onRequestUnlockVault { showHiddenCollections = true }
+                                }
+                            },
+                            modifier = Modifier.testTag("collections_toggle_hidden")
+                        ) {
+                            Icon(
+                                imageVector = if (effectiveShowHidden) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                                contentDescription = if (effectiveShowHidden) "Lock hidden collections" else "Open hidden collections",
+                                tint = if (effectiveShowHidden) colors.primary else colors.onSurfaceVariant
+                            )
+                        }
+                        if (!effectiveShowHidden) {
+                            IconButton(
+                                onClick = { showCreateColDialog = true },
+                                modifier = Modifier.testTag("add_custom_collection_icon")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Create custom collection",
+                                    tint = colors.primary
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            if (state.customCollections.isEmpty()) {
+            if (!effectiveShowHidden && hiddenCollections.isNotEmpty()) {
+                item(key = "hidden_cols_badge") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clickable { onRequestUnlockVault { showHiddenCollections = true } }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "${hiddenCollections.size} hidden collection${if (hiddenCollections.size == 1) "" else "s"} • Tap to unlock",
+                                color = colors.onSurface,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            if (displayedCollections.isEmpty()) {
                 item(key = "no_custom_cols") {
-                    EmptyShelfCard("Tap + above (or inside any movie's \"Add to My Collection\" sheet) to create your own named collection like \"Tamil Classics\" or \"Weekend Horror\".")
+                    EmptyShelfCard(
+                        if (effectiveShowHidden) {
+                            "No hidden collections. Edit any collection and toggle \"Hide in Vault\" to lock it here."
+                        } else {
+                            "Tap + above (or inside any movie's \"Add to My Collection\" sheet) to create your own named collection like \"Tamil Classics\" or \"Weekend Horror\"."
+                        }
+                    )
                 }
             } else {
                 // Poster-card preview strip with category name directly overlaid on each cover poster
@@ -311,7 +432,7 @@ fun CollectionScreenV2(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(state.customCollections, key = { "cover_${it.id}" }) { collection ->
+                        items(displayedCollections, key = { "cover_${it.id}" }) { collection ->
                             val items = remember(state.collectionItems, state.savedTitlesMap, collection.id) {
                                 state.titlesForCollection(collection.id)
                             }
@@ -325,8 +446,8 @@ fun CollectionScreenV2(
                     }
                 }
 
-                // Detailed shelf rows for each custom collection (single Edit button — no separate trash icon!)
-                items(state.customCollections, key = { it.id }) { collection ->
+                // Detailed shelf rows for each custom collection (single Edit button!)
+                items(displayedCollections, key = { it.id }) { collection ->
                     val items = remember(state.collectionItems, state.savedTitlesMap, collection.id, titleFilter) {
                         state.titlesForCollection(collection.id).filter(matchesQuery)
                     }
@@ -335,6 +456,7 @@ fun CollectionScreenV2(
                         items = items,
                         watchEntries = state.watchEntriesMap,
                         onEdit = { editColTarget = collection },
+                        onToggleHide = if (effectiveShowHidden) ({ onToggleHideCollection(collection) }) else null,
                         onItemClick = onItemClick
                     )
                 }
@@ -418,7 +540,7 @@ fun CollectionScreenV2(
                             if (state.savedMovies.isEmpty() && state.savedSeries.isEmpty()) {
                                 "Add a few movies or series (for example Feel-Good, Horror, or Fantasy) to get matching category recommendations."
                             } else {
-                                "No recommendations loaded right now. Check internet & TMDB_API_KEY, then tap Refresh."
+                                "No recommendations loaded right now. Check your internet connection and tap Refresh."
                             }
                         )
                     }
@@ -467,9 +589,25 @@ fun CollectionScreenV2(
         )
     }
 
-    // Combined Edit dialog: Rename + Save + Delete Collection inside Edit!
+    // Full Manual Collection Editor Dialog: Name, Description, Color, Pin, Hide in Vault, Add/Remove Movies, Delete
     editColTarget?.let { target ->
+        val currentItems = remember(state.collectionItems, state.savedTitlesMap, target.id) {
+            state.titlesForCollection(target.id)
+        }
+        val currentKeys = remember(currentItems) { currentItems.map { it.key }.toSet() }
+        val allSavedPool = remember(state.savedMovies, state.savedSeries) {
+            (state.savedMovies + state.savedSeries).distinctBy { it.key }
+        }
+        val addablePool = remember(allSavedPool, currentKeys) {
+            allSavedPool.filter { it.key !in currentKeys }
+        }
+
         var name by remember(target.id) { mutableStateOf(target.name) }
+        var desc by remember(target.id) { mutableStateOf(target.description) }
+        var colorKey by remember(target.id) { mutableStateOf(target.colorKey) }
+        var isPinned by remember(target.id) { mutableStateOf(target.isPinned) }
+        var isHidden by remember(target.id) { mutableStateOf(target.isHidden) }
+        var showMovieManager by remember(target.id) { mutableStateOf(false) }
         var confirmDelete by remember(target.id) { mutableStateOf(false) }
 
         AlertDialog(
@@ -477,7 +615,10 @@ fun CollectionScreenV2(
             containerColor = colors.surface,
             title = { Text("Edit Collection", color = colors.onSurface, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -485,6 +626,132 @@ fun CollectionScreenV2(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = desc,
+                        onValueChange = { desc = it },
+                        label = { Text("Description") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Color swatch picker
+                    Text("Collection Color", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        NoteColorTheme.entries.forEach { preset ->
+                            val selected = preset.id == colorKey
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(preset.swatch)
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) colors.onSurface else colors.outlineVariant,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { colorKey = preset.id },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Pin & Hide toggles
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = isPinned,
+                            onClick = { isPinned = !isPinned },
+                            leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(if (isPinned) "Pinned" else "Pin") }
+                        )
+                        FilterChip(
+                            selected = isHidden,
+                            onClick = {
+                                if (!isHidden) {
+                                    onRequireVaultSetup { isHidden = true }
+                                } else {
+                                    isHidden = false
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (isHidden) Icons.Filled.Lock else Icons.Filled.VisibilityOff,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(if (isHidden) "Hidden" else "Hide") }
+                        )
+                    }
+
+                    // Manual movies list editor (Add / Remove titles right inside the collection!)
+                    OutlinedButton(
+                        onClick = { showMovieManager = !showMovieManager },
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Text(if (showMovieManager) "Hide Titles (${currentItems.size})" else "Edit Movies (${currentItems.size})")
+                    }
+
+                    AnimatedVisibility(visible = showMovieManager) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (currentItems.isNotEmpty()) {
+                                Text("In this collection", color = colors.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                currentItems.forEach { item ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.surfaceVariant.copy(alpha = 0.5f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            color = colors.onSurface,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = { onRemoveTitleFromCollection(target.id, item.key) }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Remove ${item.title}", tint = CrimsonBanned, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            if (addablePool.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Add saved movie", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                addablePool.take(12).forEach { item ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { onAddTitleToCollection(target.id, item) }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            color = colors.onSurface,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(Icons.Filled.Add, contentDescription = "Add ${item.title}", tint = colors.primary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     HorizontalDivider(color = colors.outlineVariant)
                     if (!confirmDelete) {
                         OutlinedButton(
@@ -527,7 +794,15 @@ fun CollectionScreenV2(
             confirmButton = {
                 Button(
                     onClick = {
-                        onRenameCollection(target, name.trim())
+                        onUpdateCollection(
+                            target.copy(
+                                name = name.trim(),
+                                description = desc.trim(),
+                                colorKey = colorKey,
+                                isPinned = isPinned,
+                                isHidden = isHidden
+                            )
+                        )
                         editColTarget = null
                     },
                     enabled = name.isNotBlank()
@@ -694,9 +969,13 @@ private fun CustomCollectionShelf(
     items: List<MediaItem>,
     watchEntries: Map<String, WatchEntryEntity>,
     onEdit: () -> Unit,
+    onToggleHide: (() -> Unit)? = null,
     onItemClick: (MediaItem) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val colTheme = NoteColorTheme.fromId(collection.colorKey)
+    val accentTint = if (collection.colorKey == NoteColorTheme.DEFAULT.id) colors.primary else colTheme.swatch
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier
@@ -710,19 +989,39 @@ private fun CustomCollectionShelf(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Filled.CollectionsBookmark, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                Text(
-                    text = collection.name,
-                    color = colors.onBackground,
-                    fontSize = 16.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text("(${items.size})", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                Icon(Icons.Filled.CollectionsBookmark, contentDescription = null, tint = accentTint, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = collection.name,
+                            color = colors.onBackground,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text("(${items.size})", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (collection.description.isNotBlank()) {
+                        Text(
+                            text = collection.description,
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
-            IconButton(onClick = onEdit) {
-                Icon(Icons.Filled.Edit, contentDescription = "Edit ${collection.name}", tint = colors.primary, modifier = Modifier.size(20.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onToggleHide != null) {
+                    IconButton(onClick = onToggleHide) {
+                        Icon(Icons.Filled.Visibility, contentDescription = "Unhide ${collection.name}", tint = colors.primary, modifier = Modifier.size(20.dp))
+                    }
+                }
+                IconButton(onClick = onEdit) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Edit ${collection.name}", tint = accentTint, modifier = Modifier.size(20.dp))
+                }
             }
         }
 

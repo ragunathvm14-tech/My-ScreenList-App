@@ -48,16 +48,16 @@ enum class AccentPreset(
     val lightContainer: Color,
     val secondary: Color
 ) {
-    PURPLE(
-        id = "purple",
-        label = "Prism",
-        darkPrimary = Color(0xFFB86BFF),
-        darkOnPrimary = Color(0xFFFFFFFF),
-        darkContainer = Color(0xFF2D1659),
-        lightPrimary = Color(0xFF7B2FF7),
+    EMERALD(
+        id = "emerald",
+        label = "Emerald",
+        darkPrimary = Color(0xFF10B981),
+        darkOnPrimary = Color(0xFF002116),
+        darkContainer = Color(0xFF063D2B),
+        lightPrimary = Color(0xFF047857),
         lightOnPrimary = Color(0xFFFFFFFF),
-        lightContainer = Color(0xFFEDE2FF),
-        secondary = Color(0xFF2DE2FF)
+        lightContainer = Color(0xFFD1FAE5),
+        secondary = Color(0xFFFFC847)
     ),
     AMBER(
         id = "amber",
@@ -68,7 +68,18 @@ enum class AccentPreset(
         lightPrimary = Color(0xFFD97706),
         lightOnPrimary = Color(0xFFFFFFFF),
         lightContainer = Color(0xFFFFF1C7),
-        secondary = Color(0xFFFF4D6D)
+        secondary = Color(0xFF10B981)
+    ),
+    PURPLE(
+        id = "purple",
+        label = "Prism",
+        darkPrimary = Color(0xFFB86BFF),
+        darkOnPrimary = Color(0xFFFFFFFF),
+        darkContainer = Color(0xFF2D1659),
+        lightPrimary = Color(0xFF7B2FF7),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightContainer = Color(0xFFEDE2FF),
+        secondary = Color(0xFF2DE2FF)
     ),
     TEAL(
         id = "teal",
@@ -91,10 +102,43 @@ enum class AccentPreset(
         lightOnPrimary = Color(0xFFFFFFFF),
         lightContainer = Color(0xFFFFE4EC),
         secondary = Color(0xFFFFC847)
+    ),
+    OCEAN(
+        id = "ocean",
+        label = "Ocean",
+        darkPrimary = Color(0xFF4DA3FF),
+        darkOnPrimary = Color(0xFF001D3D),
+        darkContainer = Color(0xFF0F2F57),
+        lightPrimary = Color(0xFF1D4ED8),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightContainer = Color(0xFFDBEAFE),
+        secondary = Color(0xFF38BDF8)
+    ),
+    SUNSET(
+        id = "sunset",
+        label = "Coral",
+        darkPrimary = Color(0xFFFF7A59),
+        darkOnPrimary = Color(0xFF2B0E04),
+        darkContainer = Color(0xFF4A1D12),
+        lightPrimary = Color(0xFFEA580C),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightContainer = Color(0xFFFFEDD5),
+        secondary = Color(0xFFFFC847)
+    ),
+    ROSE(
+        id = "rose",
+        label = "Rose",
+        darkPrimary = Color(0xFFF472B6),
+        darkOnPrimary = Color(0xFF330A20),
+        darkContainer = Color(0xFF4D1533),
+        lightPrimary = Color(0xFFDB2777),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightContainer = Color(0xFFFCE7F3),
+        secondary = Color(0xFFFFC847)
     );
 
     companion object {
-        fun fromId(id: String?): AccentPreset = entries.firstOrNull { it.id == id } ?: PURPLE
+        fun fromId(id: String?): AccentPreset = entries.firstOrNull { it.id == id } ?: EMERALD
     }
 }
 

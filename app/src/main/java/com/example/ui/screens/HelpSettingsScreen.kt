@@ -46,14 +46,18 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -73,6 +77,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,7 +121,10 @@ fun HelpSettingsScreen(
     onSetPreferredLanguages: (List<String>) -> Unit = {},
     onSetThemeMode: (ThemeModePreference) -> Unit,
     onSetAccentPreset: (AccentPreset) -> Unit,
+    onManageVaultPassword: () -> Unit = {},
     onSetOfflineSaveEnabled: (Boolean) -> Unit = {},
+    onApplyTmdbApiKey: (String) -> Unit = {},
+    onUseFreeCatalog: () -> Unit = {},
     onExportJson: suspend () -> String,
     onPreviewImport: (String) -> Unit,
     onConfirmImport: (Boolean) -> Unit,
@@ -134,6 +143,7 @@ fun HelpSettingsScreen(
     var expandParental by remember { mutableStateOf(false) }
     var expandAppearance by remember { mutableStateOf(false) }
     var expandStorage by remember { mutableStateOf(false) }
+    var expandApiSource by remember { mutableStateOf(false) }
     var pinSetupTarget by remember { mutableStateOf<ProfileEntity?>(null) }
     var showCreateProfileDialog by remember { mutableStateOf(false) }
 
@@ -448,6 +458,33 @@ fun HelpSettingsScreen(
                                 Text("Set 4-Digit PIN")
                             }
                         }
+
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.6f))
+                        Text(
+                            text = "Hidden Notes & Collections Password",
+                            color = colors.onSurface,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (state.hasVaultPassword) {
+                                "Vault password active (salted SHA-256). Required to open hidden notes and collections."
+                            } else {
+                                "Set a password to protect your hidden notes and hidden collections."
+                            },
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedButton(
+                            onClick = onManageVaultPassword,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("manage_vault_password_button")
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (state.hasVaultPassword) "Change / Remove Vault Password" else "Set Vault Password")
+                        }
                     }
                 }
             }
@@ -526,26 +563,43 @@ fun HelpSettingsScreen(
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Accent Color", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                         AccentPreset.entries.forEach { preset ->
                             val selected = state.accentPreset == preset
                             val swatchColor = if (isDark) preset.darkPrimary else preset.lightPrimary
-                            Box(
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor)
-                                    .border(
-                                        width = if (selected) 2.5.dp else 1.dp,
-                                        color = if (selected) colors.onBackground else colors.outlineVariant,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { onSetAccentPreset(preset) },
-                                contentAlignment = Alignment.Center
+                                    .clickable { onSetAccentPreset(preset) }
+                                    .testTag("accent_preset_${preset.id}")
                             ) {
-                                if (selected) {
-                                    Icon(Icons.Filled.Check, contentDescription = preset.label, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor)
+                                        .border(
+                                            width = if (selected) 3.dp else 1.dp,
+                                            color = if (selected) colors.onBackground else colors.outlineVariant,
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(Icons.Filled.Check, contentDescription = preset.label, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    }
                                 }
+                                Text(
+                                    text = preset.label,
+                                    color = if (selected) colors.primary else colors.onSurfaceVariant,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
                             }
                         }
                     }
@@ -604,19 +658,92 @@ fun HelpSettingsScreen(
             }
             HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(horizontal = 16.dp))
 
-            // 6. TMDB Connection Status
+            // 6. Catalog Source & Optional TMDB API Key
             SettingsMenuRow(
                 icon = Icons.Filled.CloudDone,
-                title = "TMDB Catalog Status",
-                subtitle = if (state.isApiKeyConfigured) "Connected via AI Studio Secrets" else "Add TMDB_API_KEY in AI Studio Secrets panel",
-                expanded = false,
-                onClick = {
-                    onNotify(
-                        if (state.isApiKeyConfigured) "TMDB API key is active"
-                        else "Set TMDB_API_KEY in the AI Studio Secrets panel"
-                    )
-                }
+                title = "Catalog Source & TMDB API",
+                subtitle = when {
+                    state.customTmdbApiKey.isNotBlank() -> "TMDB API Key Active (Custom)"
+                    state.isApiKeyConfigured -> "TMDB Connected (via Secrets)"
+                    else -> "Free Live Online Catalog (Default)"
+                },
+                expanded = expandApiSource,
+                onClick = { expandApiSource = !expandApiSource }
             )
+            AnimatedVisibility(visible = expandApiSource) {
+                var apiKeyDraft by remember(state.customTmdbApiKey) { mutableStateOf(state.customTmdbApiKey) }
+                var showApiKey by remember { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Free catalog works by default with no key needed. Optionally paste your TMDB v3 API key below to load ratings, trailers, cast, and OTT availability directly from TMDB.",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it },
+                        label = { Text("TMDB API Key (optional)") },
+                        placeholder = { Text("Paste your TMDB v3 API key") },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showApiKey = !showApiKey },
+                                modifier = Modifier.testTag("toggle_tmdb_key_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showApiKey) "Hide API key" else "Show API key"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tmdb_api_key_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onApplyTmdbApiKey(apiKeyDraft) },
+                            enabled = !state.isValidatingApiKey && apiKeyDraft.trim().isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("apply_tmdb_key_button")
+                        ) {
+                            if (state.isValidatingApiKey) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Checking…")
+                            } else {
+                                Text("Apply Key")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                apiKeyDraft = ""
+                                onUseFreeCatalog()
+                            },
+                            enabled = !state.isValidatingApiKey,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("use_free_catalog_button")
+                        ) {
+                            Text("Use Free")
+                        }
+                    }
+                }
+            }
         }
 
         // Clean Footer
@@ -627,7 +754,11 @@ fun HelpSettingsScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text("My Screenlist • Powered by TMDB", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = if (state.isApiKeyConfigured) "My Screenlist • Powered by TMDB" else "My Screenlist • Live Online Catalog",
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
             Text("App Version 4.0", color = colors.onSurfaceVariant.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
             Text("Developed by Ragunath", color = colors.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
         }

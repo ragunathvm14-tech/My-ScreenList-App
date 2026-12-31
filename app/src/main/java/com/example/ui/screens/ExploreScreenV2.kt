@@ -341,9 +341,9 @@ fun ExploreScreenV2(
                 }
             }
 
-            // TMDB API Key notice if missing or error
-            if (!state.isApiKeyConfigured || state.homeError != null) {
-                item(key = "tmdb_setup_notice") {
+            // Connection notice only if an actual online fetch error occurred
+            if (state.homeError != null) {
+                item(key = "catalog_error_notice") {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = colors.surface,
@@ -354,7 +354,7 @@ fun ExploreScreenV2(
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = if (!state.isApiKeyConfigured) "Set TMDB_API_KEY in Secrets" else "Connection Notice",
+                                text = state.homeError,
                                 color = colors.onSurface,
                                 style = MaterialTheme.typography.titleSmall
                             )

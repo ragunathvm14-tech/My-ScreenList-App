@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
@@ -91,6 +93,7 @@ import com.example.data.tmdb.TmdbMediaType
 import com.example.model.WatchStatus
 import com.example.ui.components.GenreAtmosphereOverlay
 import com.example.ui.components.MovieAtmosphere
+import com.example.ui.components.PosterNameCutoutDialog
 import com.example.ui.components.TmdbPosterCard
 import com.example.ui.theme.EmeraldWatched
 import com.example.ui.theme.GoldRating
@@ -115,7 +118,8 @@ fun DetailScreen(
     onSaveMemberships: (WatchStatus, Set<String>) -> Unit,
     onCreateCollection: (String) -> Unit,
     offlineSaveEnabled: Boolean = false,
-    onToggleOfflineSave: (Boolean) -> Unit = {}
+    onToggleOfflineSave: (Boolean) -> Unit = {},
+    onSaveManualCutout: (MediaItem, Bitmap) -> Unit = { _, _ -> }
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -126,6 +130,7 @@ fun DetailScreen(
     }
 
     var showCollectionSheet by remember { mutableStateOf(false) }
+    var showCutoutDialog by remember { mutableStateOf(false) }
     var activeSeasonNum by remember(item.tmdbId, detail.seasons) {
         mutableIntStateOf(detail.seasons.firstOrNull()?.seasonNumber ?: 1)
     }
@@ -364,6 +369,7 @@ fun DetailScreen(
                 Button(
                     onClick = {
                         val url = detail.trailerYoutubeKey?.let { "https://www.youtube.com/watch?v=$it" }
+                            ?: detail.trailerDirectUrl
                             ?: "https://www.youtube.com/results?search_query=${URLEncoder.encode("${item.title} ${item.year} official trailer", "UTF-8")}"
                         openUrl(url)
                     },
@@ -374,7 +380,7 @@ fun DetailScreen(
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (detail.trailerYoutubeKey != null) "Trailer" else "Search Trailer")
+                    Text(if (detail.trailerYoutubeKey != null || detail.trailerDirectUrl != null) "Trailer" else "Search Trailer")
                 }
 
                 OutlinedButton(
@@ -400,6 +406,31 @@ fun DetailScreen(
                         color = colors.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (!item.posterUrl.isNullOrBlank()) {
+                OutlinedButton(
+                    onClick = { showCutoutDialog = true },
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("detail_cut_poster_sticker_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCut,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Cut Name from Poster (Sticker)",
+                        color = colors.onBackground,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
@@ -814,6 +845,18 @@ fun DetailScreen(
                 }
             }
         }
+    }
+
+    if (showCutoutDialog) {
+        PosterNameCutoutDialog(
+            movieTitle = item.title,
+            posterUrl = item.posterUrl,
+            onDismiss = { showCutoutDialog = false },
+            onSaveCroppedBitmap = { bitmap ->
+                onSaveManualCutout(item, bitmap)
+                showCutoutDialog = false
+            }
+        )
     }
 }
 

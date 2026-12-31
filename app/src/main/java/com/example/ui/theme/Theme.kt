@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 val LocalScreenlistDarkTheme = staticCompositionLocalOf { true }
-val LocalAccentPreset = staticCompositionLocalOf { AccentPreset.PURPLE }
+val LocalAccentPreset = staticCompositionLocalOf { AccentPreset.EMERALD }
 
 private val ScreenlistShapes = Shapes(
     small = RoundedCornerShape(10.dp),
@@ -28,7 +28,7 @@ private val ScreenlistShapes = Shapes(
 @Composable
 fun ScreenlistTheme(
     themeMode: ThemeModePreference = ThemeModePreference.DARK,
-    accentPreset: AccentPreset = AccentPreset.PURPLE,
+    accentPreset: AccentPreset = AccentPreset.EMERALD,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {

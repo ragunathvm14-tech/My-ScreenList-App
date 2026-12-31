@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,10 +9,15 @@ import com.example.data.BackupImportPreview
 import com.example.data.CollectionItemEntity
 import com.example.data.CustomCollectionEntity
 import com.example.data.EpisodeProgressEntity
+import com.example.data.MovieNoteEntity
+import com.example.data.MovieStickerAttachment
+import com.example.data.NoteCodec
+import com.example.data.NoteColorTheme
 import com.example.data.ProfileEntity
 import com.example.data.SavedTitleEntity
 import com.example.data.ScreenlistDatabase
 import com.example.data.ScreenlistRepository
+import com.example.data.StickerStyle
 import com.example.data.WatchEntryEntity
 import com.example.data.tmdb.CategoryRecommendationShelf
 import com.example.data.tmdb.FranchiseCollectionResult
@@ -36,6 +42,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -80,6 +87,8 @@ data class SearchFilterState(
 data class AppUiState(
     val isReady: Boolean = false,
     val isApiKeyConfigured: Boolean = false,
+    val customTmdbApiKey: String = "",
+    val isValidatingApiKey: Boolean = false,
     val profiles: List<ProfileEntity> = emptyList(),
     val activeProfile: ProfileEntity? = null,
     val savedTitlesMap: Map<String, SavedTitleEntity> = emptyMap(),
@@ -87,6 +96,7 @@ data class AppUiState(
     val episodeProgress: List<EpisodeProgressEntity> = emptyList(),
     val customCollections: List<CustomCollectionEntity> = emptyList(),
     val collectionItems: List<CollectionItemEntity> = emptyList(),
+    val notes: List<MovieNoteEntity> = emptyList(),
     val exploreMode: ExploreMode = ExploreMode.MOVIES,
     val homeTypeFilter: HomeTypeFilter = HomeTypeFilter.MOVIES,
     val homeShelves: List<HomeShelfState> = HomeCategories.MOVIE_CATEGORIES.map { HomeShelfState(it) },
@@ -106,6 +116,8 @@ data class AppUiState(
     val isRecsLoading: Boolean = false,
     val ottProviderLogos: Map<String, String> = emptyMap(),
     val offlineSaveEnabled: Boolean = false,
+    val hasVaultPassword: Boolean = false,
+    val isVaultUnlocked: Boolean = false,
     val storageUsedKb: Long = 0L,
     val importPreview: BackupImportPreview? = null,
     val snackMessage: String? = null
@@ -207,6 +219,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRecsLoading = MutableStateFlow(false)
 
     private val _isReady = MutableStateFlow(false)
+    private val _customTmdbApiKey = MutableStateFlow("")
+    private val _isValidatingApiKey = MutableStateFlow(false)
+    private val _isVaultUnlocked = MutableStateFlow(false)
     private val _storageUsedKb = MutableStateFlow(0L)
     private val _importPreview = MutableStateFlow<BackupImportPreview?>(null)
     private val _snackMessage = MutableStateFlow<String?>(null)
@@ -252,6 +267,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         localRepo.activeProfileIdFlow
     ) { profiles, activeId ->
         profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
+    }
+
+    private val notesForActiveProfileFlow = activeProfileFlow.flatMapLatest { profile ->
+        if (profile == null) flowOf(emptyList<MovieNoteEntity>())
+        else localRepo.observeNotes(profile.id)
     }
 
     private val profileDataFlow = activeProfileFlow.flatMapLatest { profile ->
@@ -323,13 +343,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             combine(_recommendedItems, _categoryRecommendations, _isRecsLoading, localRepo.offlineSaveEnabledFlow, _ottProviderLogos) { r, cr, rl, off, logos ->
                 RecsAndPrefs(r, cr, rl, off, logos)
             },
-            combine(_exploreMode, _curatedFranchises, _franchiseSearchResults, _isFranchisesLoading) { em, cf, fs, fl -> listOf(em, cf, fs, fl) }
+            combine(_exploreMode, _curatedFranchises, _franchiseSearchResults, _isFranchisesLoading, _customTmdbApiKey) { em, cf, fs, fl, ck -> listOf(em, cf, fs, fl, ck) }
         ) { extra, recs, fran -> Triple(extra, recs, fran) }
     ) { state, (extra, recs, fran) ->
         @Suppress("UNCHECKED_CAST")
         state.copy(
             isReady = extra[0] as Boolean,
             isApiKeyConfigured = tmdbRepo.isApiKeyConfigured,
+            customTmdbApiKey = fran[4] as String,
             searchError = extra[1] as String?,
             storageUsedKb = extra[2] as Long,
             importPreview = extra[3] as BackupImportPreview?,
@@ -344,16 +365,147 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             franchiseSearchResults = fran[2] as List<FranchiseCollectionResult>,
             isFranchisesLoading = fran[3] as Boolean
         )
+    }.combine(_isValidatingApiKey) { state, validating ->
+        state.copy(isValidatingApiKey = validating)
+    }.combine(notesForActiveProfileFlow) { state, notesList ->
+        state.copy(notes = notesList)
+    }.combine(combine(localRepo.hasVaultPasswordFlow, _isVaultUnlocked) { hasPw, unlocked -> hasPw to unlocked }) { state, (hasPw, unlocked) ->
+        state.copy(hasVaultPassword = hasPw, isVaultUnlocked = unlocked)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppUiState())
 
     init {
         viewModelScope.launch {
             localRepo.ensureDefaultProfile()
+            val savedKey = localRepo.customTmdbApiKeyFlow.first().trim()
+            if (savedKey.isNotBlank()) {
+                tmdbRepo.setCustomApiKey(savedKey)
+                _customTmdbApiKey.value = savedKey
+            }
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
             _isReady.value = true
+            launch { syncExistingWatchedIntoNotes() }
             launch { loadOttLogos() }
             loadHomeFeeds()
             loadRecommendations()
+        }
+    }
+
+    private suspend fun syncExistingWatchedIntoNotes() {
+        val profile = activeProfileFlow.first() ?: return
+        val existingNotes = localRepo.observeNotes(profile.id).first()
+        val watchedNoteId = "auto_watched_${profile.id}"
+        if (existingNotes.any { it.id == watchedNoteId }) return
+        val savedMap = localRepo.savedTitlesFlow.first().associateBy { it.mediaKey }
+        val entries = localRepo.observeWatchEntries(profile.id).first()
+            .filter { it.status == WatchStatus.WATCHED.id }
+        if (entries.isEmpty()) return
+        val items = entries.mapNotNull { e ->
+            savedMap[e.titleId]?.toMediaItem()?.let { it to (e.watchDateMillis ?: e.updatedAtMillis) }
+        }
+        if (items.isNotEmpty()) {
+            autoAttachStickersToNote(
+                profileId = profile.id,
+                noteId = watchedNoteId,
+                noteTitle = "Movies Collection — Watched",
+                tag = "Watched Log",
+                colorKey = NoteColorTheme.AMBER.id,
+                itemsWithDates = items,
+                isWatched = true
+            )
+        }
+    }
+
+    private suspend fun autoAttachStickersToNote(
+        profileId: String,
+        noteId: String,
+        noteTitle: String,
+        tag: String,
+        colorKey: String,
+        itemsWithDates: List<Pair<MediaItem, Long>>,
+        isWatched: Boolean
+    ) {
+        if (itemsWithDates.isEmpty()) return
+        val existingNote = localRepo.observeNotes(profileId).first().firstOrNull { it.id == noteId }
+        val currentStickers = existingNote?.let { NoteCodec.parseStickers(it.stickersJson) }.orEmpty()
+        val byKey = linkedMapOf<String, MovieStickerAttachment>()
+        currentStickers.forEach { byKey[it.mediaKey] = it }
+        itemsWithDates.forEach { (item, dateMillis) ->
+            byKey[item.key] = MovieStickerAttachment(
+                mediaKey = item.key,
+                tmdbId = item.tmdbId,
+                mediaType = item.mediaType.wireValue,
+                title = item.title,
+                posterUrl = item.posterUrl,
+                addedDateMillis = dateMillis,
+                style = byKey[item.key]?.style ?: StickerStyle.CUTOUT.id,
+                tiltDeg = NoteCodec.deterministicTilt(item.key),
+                isWatched = isWatched
+            )
+        }
+        val now = System.currentTimeMillis()
+        val updatedNote = (existingNote ?: MovieNoteEntity(
+            id = noteId,
+            profileId = profileId,
+            title = noteTitle,
+            content = "",
+            colorKey = colorKey,
+            tag = tag,
+            isPinned = true,
+            isArchived = false,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )).copy(
+            stickersJson = NoteCodec.encodeStickers(byKey.values.toList()),
+            updatedAtMillis = now
+        )
+        localRepo.saveNote(updatedNote)
+    }
+
+    fun applyTmdbApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        if (clean.isBlank()) {
+            clearCustomTmdbApiKey()
+            return
+        }
+        viewModelScope.launch {
+            _isValidatingApiKey.value = true
+            val check = tmdbRepo.validateApiKey(clean)
+            check.onSuccess {
+                tmdbRepo.setCustomApiKey(clean)
+                localRepo.setCustomTmdbApiKey(clean)
+                _customTmdbApiKey.value = clean
+                _homeError.value = null
+                _ottProviderLogos.value = emptyMap()
+                _curatedFranchises.value = emptyList()
+                launch { loadOttLogos() }
+                loadHomeFeeds()
+                loadRecommendations()
+                if (_searchQuery.value.isNotBlank() || _searchFilters.value.activeCount > 0) {
+                    executeSearch()
+                }
+                showSnack("TMDB API key applied — loading live TMDB catalog")
+            }.onFailure { err ->
+                showSnack(err.message ?: "Invalid TMDB API key — staying on free catalog")
+            }
+            _isValidatingApiKey.value = false
+        }
+    }
+
+    fun clearCustomTmdbApiKey() {
+        viewModelScope.launch {
+            tmdbRepo.setCustomApiKey("")
+            localRepo.setCustomTmdbApiKey("")
+            _customTmdbApiKey.value = ""
+            _homeError.value = null
+            _ottProviderLogos.value = emptyMap()
+            _curatedFranchises.value = emptyList()
+            launch { loadOttLogos() }
+            loadHomeFeeds()
+            loadRecommendations()
+            if (_searchQuery.value.isNotBlank() || _searchFilters.value.activeCount > 0) {
+                executeSearch()
+            }
+            showSnack("Switched to Free Live Online Catalog")
         }
     }
 
@@ -392,11 +544,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun loadHomeFeeds(overridePreferredLanguages: List<String>? = null) {
         viewModelScope.launch {
             val mode = _exploreMode.value
-            if (!tmdbRepo.isApiKeyConfigured) {
-                _homeError.value = "Add TMDB_API_KEY in the AI Studio Secrets panel to load live movies, posters, trailers, and OTT providers."
-                _homeShelves.value = HomeCategories.MOVIE_CATEGORIES.map { HomeShelfState(it, isLoading = false) }
-                return@launch
-            }
             if (mode == ExploreMode.FRANCHISES) {
                 loadCuratedFranchises()
                 return@launch
@@ -429,7 +576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             _homeShelves.value = updated
             if (updated.all { it.items.isEmpty() }) {
-                _homeError.value = "Could not load TMDB catalog. Check your internet connection and TMDB_API_KEY."
+                _homeError.value = "Could not load online catalog right now. Check your internet connection and tap Retry."
             }
             _isHomeLoading.value = false
         }
@@ -438,7 +585,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadCuratedFranchises() {
         if (_isFranchisesLoading.value) return
         viewModelScope.launch {
-            if (!tmdbRepo.isApiKeyConfigured) return@launch
             _isFranchisesLoading.value = true
             _homeError.value = null
             val res = tmdbRepo.fetchCuratedFranchises(filterAdult = uiState.value.filter18Plus)
@@ -450,11 +596,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadRecommendations() {
         viewModelScope.launch {
-            if (!tmdbRepo.isApiKeyConfigured) {
-                _recommendedItems.value = emptyList()
-                _categoryRecommendations.value = emptyList()
-                return@launch
-            }
             val current = uiState.value
             val allSaved = (
                 current.watchedList.map { it.first } +
@@ -554,10 +695,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun executeSearch() {
         viewModelScope.launch {
-            if (!tmdbRepo.isApiKeyConfigured) {
-                _searchError.value = "TMDB_API_KEY missing. Configure it in AI Studio Secrets."
-                return@launch
-            }
             val mode = _exploreMode.value
             val query = _searchQuery.value.trim()
             if (query.isBlank() && _searchFilters.value.activeCount == 0) {
@@ -613,8 +750,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (item.mediaType == TmdbMediaType.TV && rich.seasons.isNotEmpty()) {
                     loadSeasonEpisodes(item.tmdbId, rich.seasons.first().seasonNumber)
                 }
-            }.onFailure { err ->
-                _detailError.value = "Offline or TMDB unavailable — showing saved details."
+            }.onFailure {
+                _detailError.value = "Offline or catalog unavailable — showing saved details."
             }
             _isDetailLoading.value = false
         }
@@ -656,8 +793,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val profile = uiState.value.activeProfile ?: return
         viewModelScope.launch {
             localRepo.syncTitleMemberships(profile.id, item, status, collectionIds, uiState.value.customCollections)
+            val now = System.currentTimeMillis()
+            if (status == WatchStatus.WATCHED) {
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_watched_${profile.id}",
+                    noteTitle = "Movies Collection — Watched",
+                    tag = "Watched Log",
+                    colorKey = NoteColorTheme.AMBER.id,
+                    itemsWithDates = listOf(item to now),
+                    isWatched = true
+                )
+            } else if (status == WatchStatus.PLAN_TO_WATCH) {
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_watchlist_${profile.id}",
+                    noteTitle = "Movies Collection — Watchlist",
+                    tag = "Watchlist",
+                    colorKey = NoteColorTheme.INDIGO.id,
+                    itemsWithDates = listOf(item to now),
+                    isWatched = false
+                )
+            }
+            collectionIds.forEach { cid ->
+                val colName = uiState.value.customCollections.firstOrNull { it.id == cid }?.name ?: "Collection"
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_col_$cid",
+                    noteTitle = "Movies Collection — $colName",
+                    tag = "Watched Log",
+                    colorKey = NoteColorTheme.PLUM.id,
+                    itemsWithDates = listOf(item to now),
+                    isWatched = status == WatchStatus.WATCHED
+                )
+            }
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
-            showSnack("Saved to ${profile.name}'s collections")
+            val addedToNotes = status != WatchStatus.NONE || collectionIds.isNotEmpty()
+            showSnack(
+                if (addedToNotes) "Saved & added sticker to Notes!"
+                else "Saved to ${profile.name}'s collections"
+            )
             loadRecommendations()
         }
     }
@@ -666,8 +841,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val profile = uiState.value.activeProfile ?: return
         viewModelScope.launch {
             localRepo.setWatchStatus(profile.id, item, status)
+            val now = System.currentTimeMillis()
+            if (status == WatchStatus.WATCHED) {
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_watched_${profile.id}",
+                    noteTitle = "Movies Collection — Watched",
+                    tag = "Watched Log",
+                    colorKey = NoteColorTheme.AMBER.id,
+                    itemsWithDates = listOf(item to now),
+                    isWatched = true
+                )
+            } else if (status == WatchStatus.PLAN_TO_WATCH) {
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_watchlist_${profile.id}",
+                    noteTitle = "Movies Collection — Watchlist",
+                    tag = "Watchlist",
+                    colorKey = NoteColorTheme.INDIGO.id,
+                    itemsWithDates = listOf(item to now),
+                    isWatched = false
+                )
+            }
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
-            showSnack(if (status == WatchStatus.NONE) "Removed" else "Moved to ${status.label}")
+            showSnack(if (status == WatchStatus.NONE) "Removed" else "Moved to ${status.label} & stuck in Notes!")
             loadRecommendations()
         }
     }
@@ -698,13 +895,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             localRepo.addAllTitlesToCollection(profile.id, items, status, targetId)
+            val now = System.currentTimeMillis()
+            val stamped = items.map { it to now }
+            if (status == WatchStatus.WATCHED) {
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_watched_${profile.id}",
+                    noteTitle = "Movies Collection — Watched",
+                    tag = "Watched Log",
+                    colorKey = NoteColorTheme.AMBER.id,
+                    itemsWithDates = stamped,
+                    isWatched = true
+                )
+            } else if (status == WatchStatus.PLAN_TO_WATCH) {
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_watchlist_${profile.id}",
+                    noteTitle = "Movies Collection — Watchlist",
+                    tag = "Watchlist",
+                    colorKey = NoteColorTheme.INDIGO.id,
+                    itemsWithDates = stamped,
+                    isWatched = false
+                )
+            }
+            if (!targetId.isNullOrBlank()) {
+                val colLabel = newCollectionName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: uiState.value.customCollections.firstOrNull { it.id == targetId }?.name
+                    ?: "Collection"
+                autoAttachStickersToNote(
+                    profileId = profile.id,
+                    noteId = "auto_col_$targetId",
+                    noteTitle = "Movies Collection — $colLabel",
+                    tag = "Watched Log",
+                    colorKey = NoteColorTheme.PLUM.id,
+                    itemsWithDates = stamped,
+                    isWatched = status == WatchStatus.WATCHED
+                )
+            }
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
             val label = when {
                 !newCollectionName.isNullOrBlank() -> "\"${newCollectionName.trim()}\""
                 !targetId.isNullOrBlank() -> uiState.value.customCollections.firstOrNull { it.id == targetId }?.name ?: "collection"
                 else -> status.label
             }
-            showSnack("Added ${items.size} titles to $label")
+            showSnack("Added ${items.size} titles to $label & stickers to Notes!")
             loadRecommendations()
         }
     }
@@ -730,6 +964,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             localRepo.renameCollection(col, newName)
             showSnack("Renamed collection")
+        }
+    }
+
+    fun updateCollection(col: CustomCollectionEntity) {
+        if (col.name.isBlank()) return
+        viewModelScope.launch {
+            localRepo.updateCollection(col)
+            showSnack("Updated \"${col.name.trim()}\"")
+        }
+    }
+
+    fun toggleHideCollection(col: CustomCollectionEntity) {
+        viewModelScope.launch {
+            localRepo.updateCollection(col.copy(isHidden = !col.isHidden))
+            showSnack(if (!col.isHidden) "Moved \"${col.name}\" to Hidden" else "Unhid \"${col.name}\"")
+        }
+    }
+
+    fun addTitleToCollection(colId: String, item: MediaItem) {
+        viewModelScope.launch {
+            localRepo.addTitleToCollection(colId, item)
+            showSnack("Added ${item.title}")
         }
     }
 
@@ -778,7 +1034,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferredMovieLanguagesCsv = prefMovieLangs.joinToString(",").ifBlank { "ta,en" },
                 preferredSeriesLanguagesCsv = prefMovieLangs.joinToString(",").ifBlank { "ta,en" },
                 themeMode = "dark",
-                accentPreset = "purple",
+                accentPreset = "emerald",
                 ageFilterEnabled = false,
                 maxAllowedAgeTier = "Adult",
                 isOwner = false,
@@ -913,6 +1169,171 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _importPreview.value = null
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
             showSnack(if (replaceAll) "Replaced local lists" else "Merged backup")
+        }
+    }
+
+    fun saveNote(note: MovieNoteEntity) {
+        val profileId = uiState.value.activeProfile?.id ?: return
+        viewModelScope.launch {
+            localRepo.saveNote(note.copy(profileId = profileId))
+        }
+    }
+
+    fun deleteNote(noteId: String) {
+        viewModelScope.launch {
+            localRepo.deleteNote(noteId)
+            showSnack("Note deleted")
+        }
+    }
+
+    fun togglePinNote(note: MovieNoteEntity) {
+        viewModelScope.launch {
+            localRepo.saveNote(note.copy(isPinned = !note.isPinned))
+            showSnack(if (!note.isPinned) "Note pinned" else "Note unpinned")
+        }
+    }
+
+    fun toggleArchiveNote(note: MovieNoteEntity) {
+        viewModelScope.launch {
+            localRepo.saveNote(note.copy(isArchived = !note.isArchived))
+            showSnack(if (!note.isArchived) "Moved to Archive" else "Restored from Archive")
+        }
+    }
+
+    fun toggleHideNote(note: MovieNoteEntity) {
+        viewModelScope.launch {
+            localRepo.saveNote(note.copy(isHidden = !note.isHidden))
+            showSnack(if (!note.isHidden) "Note hidden in Vault" else "Note unhidden")
+        }
+    }
+
+    fun setVaultPassword(password: String, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = runCatching {
+                localRepo.setVaultPassword(password)
+                _isVaultUnlocked.value = true
+                showSnack("Hidden Vault password set")
+            }.isSuccess
+            onDone(ok)
+        }
+    }
+
+    fun unlockVault(password: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = localRepo.verifyVaultPassword(password)
+            if (ok) {
+                _isVaultUnlocked.value = true
+            }
+            onResult(ok)
+        }
+    }
+
+    fun changeVaultPassword(oldPassword: String, newPassword: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = localRepo.verifyVaultPassword(oldPassword)
+            if (ok) {
+                localRepo.setVaultPassword(newPassword)
+                _isVaultUnlocked.value = true
+                showSnack("Vault password updated")
+            }
+            onResult(ok)
+        }
+    }
+
+    fun clearVaultPassword() {
+        viewModelScope.launch {
+            localRepo.clearVaultPassword()
+            _isVaultUnlocked.value = false
+            showSnack("Vault password removed")
+        }
+    }
+
+    fun lockVault() {
+        _isVaultUnlocked.value = false
+    }
+
+    fun saveStickerCrop(
+        mediaKey: String,
+        bitmap: Bitmap,
+        onSaved: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            localRepo.saveStickerCropBitmap(mediaKey, bitmap)
+                .onSuccess { path ->
+                    _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
+                    onSaved(path)
+                }
+                .onFailure {
+                    showSnack("Could not save sticker cutout")
+                }
+        }
+    }
+
+    fun saveManualCutoutToWatchedNote(
+        item: MediaItem,
+        bitmap: Bitmap
+    ) {
+        val profile = uiState.value.activeProfile ?: return
+        viewModelScope.launch {
+            localRepo.saveStickerCropBitmap(item.key, bitmap)
+                .onSuccess { path ->
+                    val noteId = "auto_watched_${profile.id}"
+                    val existingNote = localRepo.observeNotes(profile.id).first().firstOrNull { it.id == noteId }
+                    val currentStickers = existingNote?.let { NoteCodec.parseStickers(it.stickersJson) }.orEmpty()
+                    val byKey = linkedMapOf<String, MovieStickerAttachment>()
+                    currentStickers.forEach { byKey[it.mediaKey] = it }
+                    val now = System.currentTimeMillis()
+                    val prev = byKey[item.key]
+                    byKey[item.key] = (prev ?: MovieStickerAttachment(
+                        mediaKey = item.key,
+                        tmdbId = item.tmdbId,
+                        mediaType = item.mediaType.wireValue,
+                        title = item.title,
+                        posterUrl = item.posterUrl,
+                        addedDateMillis = now,
+                        style = StickerStyle.CUTOUT.id,
+                        tiltDeg = NoteCodec.deterministicTilt(item.key),
+                        isWatched = true
+                    )).copy(
+                        posterUrl = item.posterUrl ?: prev?.posterUrl,
+                        customCropPath = path
+                    )
+                    val updatedNote = (existingNote ?: MovieNoteEntity(
+                        id = noteId,
+                        profileId = profile.id,
+                        title = "Movies Collection — Watched",
+                        content = "",
+                        colorKey = NoteColorTheme.AMBER.id,
+                        tag = "Watched Log",
+                        isPinned = true,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )).copy(
+                        stickersJson = NoteCodec.encodeStickers(byKey.values.toList()),
+                        updatedAtMillis = now
+                    )
+                    localRepo.saveNote(updatedNote)
+                    _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
+                    showSnack("Cut & saved ${item.title} sticker to Notes!")
+                }
+                .onFailure {
+                    showSnack("Could not save poster cutout")
+                }
+        }
+    }
+
+    fun duplicateNote(note: MovieNoteEntity) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val copy = note.copy(
+                id = "note-${UUID.randomUUID().toString().take(10)}",
+                title = if (note.title.isBlank()) "Copy" else "${note.title} (Copy)",
+                isPinned = false,
+                createdAtMillis = now,
+                updatedAtMillis = now
+            )
+            localRepo.saveNote(copy)
+            showSnack("Note duplicated")
         }
     }
 
