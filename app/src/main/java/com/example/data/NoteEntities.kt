@@ -65,7 +65,10 @@ data class MovieStickerAttachment(
     val style: String = StickerStyle.CUTOUT.id,
     val tiltDeg: Float = 0f,
     val isWatched: Boolean = true,
-    val customCropPath: String? = null // Saved local PNG path of manually cut movie name from poster
+    val customCropPath: String? = null, // Saved local PNG path of manually cut movie name from poster
+    val logoUrl: String? = null, // Official transparent studio title card logo URL from TMDB images
+    val trailerYoutubeKey: String? = null, // Official YouTube trailer/title-card video key from TMDB videos
+    val trailerDirectUrl: String? = null // Direct .m4v/.mp4 studio trailer preview video URL (Apple iTunes)
 )
 
 @JsonClass(generateAdapter = true)

@@ -133,7 +133,8 @@ class ScreenlistRepository(
             interfaceLanguage = "English",
             themeMode = "dark",
             accentPreset = "emerald",
-            ageFilterEnabled = false,
+            ageFilterEnabled = true,
+            maxAllowedAgeTier = "16+",
             isOwner = true
         )
         dao.upsertProfile(owner)

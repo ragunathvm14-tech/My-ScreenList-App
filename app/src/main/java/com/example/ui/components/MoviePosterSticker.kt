@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.data.MovieStickerAttachment
@@ -268,18 +269,35 @@ private fun computePaletteFromBitmap(bitmap: Bitmap, fallbackKey: String): Poste
 fun MovieStickerListRow(
     sticker: MovieStickerAttachment,
     onClick: (() -> Unit)? = null,
+    onPlayTrailer: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val dateText = NoteCodec.formatShortDate(sticker.addedDateMillis)
     val verb = if (sticker.isWatched) "Watched" else "Added"
+    var palette by remember(sticker.posterUrl, sticker.mediaKey) {
+        mutableStateOf(
+            sticker.posterUrl?.let { posterThemeCache[it] } ?: fallbackPaletteFor(sticker.mediaKey)
+        )
+    }
+    LaunchedEffect(sticker.posterUrl, sticker.mediaKey) {
+        palette = extractPosterPalette(context, sticker.posterUrl, sticker.mediaKey)
+    }
+    val customCropBitmap by remember(sticker.customCropPath) {
+        mutableStateOf(
+            sticker.customCropPath?.takeIf { it.isNotBlank() }?.let { path ->
+                val f = File(path)
+                if (f.exists()) runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull() else null
+            }
+        )
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = { onClick?.invoke() },
                 onLongClick = if (onLongPress != null) {
@@ -289,34 +307,71 @@ fun MovieStickerListRow(
                     }
                 } else null
             )
-            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .padding(horizontal = 2.dp, vertical = 5.dp)
             .testTag("sticker_row_${sticker.tmdbId}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        MoviePosterSticker(
-            sticker = sticker,
-            onClick = null,
-            onRemove = null,
-            compact = false,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = dateText,
-                color = colors.onSurface,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+        if (customCropBitmap == null && (!sticker.trailerDirectUrl.isNullOrBlank() || !sticker.trailerYoutubeKey.isNullOrBlank())) {
+            // REAL official studio movie trailer / title-card video playing inline!
+            OfficialVideoTitleCard(
+                title = sticker.title,
+                trailerDirectUrl = sticker.trailerDirectUrl,
+                trailerYoutubeKey = sticker.trailerYoutubeKey,
+                logoUrl = sticker.logoUrl,
+                posterUrl = sticker.posterUrl,
+                accentColor = palette.accent,
+                onPlayClick = onPlayTrailer ?: onClick,
+                modifier = Modifier.weight(1f, fill = false)
             )
-            Text(
-                text = verb,
-                color = colors.onSurfaceVariant,
-                fontSize = 10.sp,
-                maxLines = 1
+        } else if (customCropBitmap == null && !sticker.logoUrl.isNullOrBlank()) {
+            // REAL official transparent PNG studio title card logo straight from TMDB!
+            Box(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(min = 38.dp, max = 56.dp)
+                    .widthIn(min = 96.dp, max = 210.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                palette.bgStart.copy(alpha = 0.86f),
+                                palette.bgEnd.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                AsyncImage(
+                    model = sticker.logoUrl,
+                    contentDescription = "${sticker.title} official title card",
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .heightIn(min = 28.dp, max = 46.dp)
+                        .widthIn(max = 188.dp)
+                )
+            }
+        } else {
+            MovieTitleCardVideo(
+                movieTitle = sticker.title,
+                mediaKey = sticker.mediaKey,
+                posterBgStart = palette.bgStart,
+                posterBgEnd = palette.bgEnd,
+                accentColor = palette.accent,
+                customCropBitmap = customCropBitmap,
+                modifier = Modifier.weight(1f, fill = false)
             )
         }
+        Spacer(modifier = Modifier.width(10.dp))
+        AnimatedMovieDateBadge(
+            movieTitle = sticker.title,
+            mediaKey = sticker.mediaKey,
+            dateText = dateText,
+            verb = verb,
+            accentColor = palette.accent
+        )
     }
 }
 

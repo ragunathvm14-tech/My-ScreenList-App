@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import coil.Coil
+import coil.ImageLoader
+import okhttp3.OkHttpClient
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -65,8 +68,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.MovieNoteEntity
 import com.example.data.MovieStickerAttachment
 import com.example.data.NoteCodec
+import com.example.data.NoteColorTheme
 import com.example.data.ProfileEntity
 import com.example.data.StickerStyle
+import com.example.model.WatchStatus
 import com.example.data.tmdb.HomeCategorySpec
 import com.example.data.tmdb.MediaItem
 import com.example.ui.MainViewModel
@@ -98,6 +103,21 @@ enum class ScreenlistTab(val route: String, val label: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Coil.setImageLoader {
+            ImageLoader.Builder(this)
+                .okHttpClient {
+                    OkHttpClient.Builder()
+                        .addInterceptor { chain ->
+                            val req = chain.request().newBuilder()
+                                .header("User-Agent", "MyScreenlist/4.0 (Android; Coil)")
+                                .build()
+                            chain.proceed(req)
+                        }
+                        .build()
+                }
+                .crossfade(true)
+                .build()
+        }
         enableEdgeToEdge()
         setContent {
             MyScreenlistApp()
@@ -118,6 +138,9 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
     val ottHubData by vm.ottHubData.collectAsStateWithLifecycle()
     val isOttLoading by vm.isOttLoading.collectAsStateWithLifecycle()
     val ottError by vm.ottError.collectAsStateWithLifecycle()
+    val noteMovieSearchResults by vm.noteMovieSearchResults.collectAsStateWithLifecycle()
+    val isSearchingNoteMovies by vm.isSearchingNoteMovies.collectAsStateWithLifecycle()
+    val noteMovieSearchError by vm.noteMovieSearchError.collectAsStateWithLifecycle()
 
     var showSplash by remember { mutableStateOf(true) }
     var currentTab by remember { mutableStateOf(ScreenlistTab.EXPLORE) }
@@ -169,33 +192,56 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
     val notesListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    val createNewNote: (Boolean) -> Unit = { withWatched ->
+    val createNewNote: (Boolean) -> Unit = { _ ->
         val profileId = state.activeProfile?.id ?: "default"
         val now = System.currentTimeMillis()
-        val initialStickers = if (withWatched) {
-            state.watchedList.map { (item, entry) ->
+        openPickerForActiveNote = false
+        activeNote = MovieNoteEntity(
+            profileId = profileId,
+            title = "",
+            tag = "Personal",
+            stickersJson = "[]",
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+    }
+
+    val openSyncedDefaultMoviesNote: () -> Unit = {
+        val profileId = state.activeProfile?.id ?: "default"
+        val defaultId = "default_movies_$profileId"
+        val existing = state.notes.firstOrNull { it.id == defaultId }
+        if (existing != null) {
+            openPickerForActiveNote = false
+            activeNote = existing
+        } else {
+            val now = System.currentTimeMillis()
+            val movieStickers = state.savedMovies.map { item ->
+                val entry = state.watchEntriesMap[item.key]
                 MovieStickerAttachment(
                     mediaKey = item.key,
                     tmdbId = item.tmdbId,
                     mediaType = item.mediaType.wireValue,
                     title = item.title,
                     posterUrl = item.posterUrl,
-                    addedDateMillis = entry.watchDateMillis ?: entry.updatedAtMillis,
+                    addedDateMillis = entry?.watchDateMillis ?: entry?.updatedAtMillis ?: now,
                     style = StickerStyle.CUTOUT.id,
                     tiltDeg = NoteCodec.deterministicTilt(item.key),
-                    isWatched = true
+                    isWatched = entry?.status == WatchStatus.WATCHED.id
                 )
             }
-        } else emptyList()
-        openPickerForActiveNote = withWatched && initialStickers.isEmpty()
-        activeNote = MovieNoteEntity(
-            profileId = profileId,
-            title = if (withWatched) "My Watched Movies" else "",
-            tag = if (withWatched) "Watched Log" else "Personal",
-            stickersJson = NoteCodec.encodeStickers(initialStickers),
-            createdAtMillis = now,
-            updatedAtMillis = now
-        )
+            openPickerForActiveNote = movieStickers.isEmpty()
+            activeNote = MovieNoteEntity(
+                id = defaultId,
+                profileId = profileId,
+                title = "Movies",
+                tag = "Movies",
+                colorKey = NoteColorTheme.AMBER.id,
+                isPinned = true,
+                stickersJson = NoteCodec.encodeStickers(movieStickers),
+                createdAtMillis = now,
+                updatedAtMillis = now
+            )
+        }
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -366,7 +412,8 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                                     vm.addAllToCollection(franchise.parts, status, existingId, newName)
                                 },
                                 onItemClick = openDetailWithRift,
-                                onRetry = { vm.loadHomeFeeds() }
+                                onRetry = { vm.loadHomeFeeds() },
+                                onLoadMoreSearch = vm::loadMoreSearchResults
                             )
 
                             ScreenlistTab.COLLECTION -> CollectionScreenV2(
@@ -383,7 +430,7 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                                 onItemClick = openDetailWithRift,
                                 onCreateStickerNote = {
                                     currentTab = ScreenlistTab.NOTES
-                                    createNewNote(true)
+                                    openSyncedDefaultMoviesNote()
                                 },
                                 onRequestUnlockVault = requestUnlockVault,
                                 onRequireVaultSetup = requireVaultSetup,
@@ -401,6 +448,8 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                                 onTogglePin = vm::togglePinNote,
                                 onToggleArchive = vm::toggleArchiveNote,
                                 onToggleHide = vm::toggleHideNote,
+                                onDuplicateNote = vm::duplicateNote,
+                                onDeleteNote = vm::deleteNote,
                                 onRequestUnlockVault = requestUnlockVault,
                                 onLockVault = vm::lockVault
                             )
@@ -481,7 +530,7 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                             onSelectItem = openDetailWithRift,
                             onSelectSeason = { seasonNum -> vm.loadSeasonEpisodes(currentDetail.item.tmdbId, seasonNum) },
                             onToggleEpisode = { s, ep, watched -> vm.toggleEpisode(currentDetail.item, s, ep, watched) },
-                            onSaveMemberships = { status, colIds -> vm.saveWatchMemberships(currentDetail.item, status, colIds) },
+                            onSaveMemberships = { status, colIds, saveToNotes -> vm.saveWatchMemberships(currentDetail.item, status, colIds, saveToNotes) },
                             onCreateCollection = { name -> vm.createCollection(name) },
                             offlineSaveEnabled = state.offlineSaveEnabled,
                             onToggleOfflineSave = vm::setOfflineSaveEnabled,
@@ -562,8 +611,14 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                         NoteEditorScreen(
                             initialNote = note,
                             state = state,
+                            noteMovieSearchResults = noteMovieSearchResults,
+                            isSearchingNoteMovies = isSearchingNoteMovies,
+                            noteMovieSearchError = noteMovieSearchError,
+                            onSearchMoviesForNote = vm::searchMoviesForNote,
+                            onClearNoteMovieSearch = vm::clearNoteMovieSearch,
                             onSave = vm::saveNote,
                             onClose = {
+                                vm.clearNoteMovieSearch()
                                 activeNote = null
                                 openPickerForActiveNote = false
                             },
@@ -573,6 +628,7 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                             onSaveStickerCrop = { key, bmp, onSaved ->
                                 vm.saveStickerCrop(key, bmp, onSaved)
                             },
+                            onResolveStickerMedia = vm::resolveStickerOfficialMedia,
                             onRequireVaultSetup = requireVaultSetup,
                             onNotify = vm::showSnack,
                             openStickerPickerOnStart = openPickerForActiveNote
@@ -580,11 +636,14 @@ fun MyScreenlistApp(vm: MainViewModel = viewModel()) {
                     }
                 }
 
-                // District-style diagonal lightning rift tear entry animation!
+                // Trailer-effects + portal entry animation (~5s video clip with skip)!
                 // Completely unmounts as soon as it finishes so scrolling & taps are 100% unobstructed.
                 riftTarget?.let { target ->
                     MovieRiftEntryAnimation(
                         item = target,
+                        initialTrailerUrl = detail?.takeIf { it.item.key == target.key }?.trailerDirectUrl
+                            ?: vm.getCachedTrailerUrl(target),
+                        onResolveTrailerUrl = { vm.resolveTrailerUrlForRift(target) },
                         onFinished = { riftTarget = null }
                     )
                 }

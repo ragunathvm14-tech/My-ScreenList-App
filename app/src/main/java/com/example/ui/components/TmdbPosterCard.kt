@@ -68,6 +68,7 @@ fun TmdbPosterCard(
                 model = item.posterUrl,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -177,7 +178,7 @@ fun TmdbPosterCard(
             }
         } else {
             Text(
-                text = item.languageLabel,
+                text = item.languageEnglish,
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -228,6 +229,7 @@ fun ProfileAvatar(
                 model = file,
                 contentDescription = "$name avatar",
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier.fillMaxSize()
             )
         } else {

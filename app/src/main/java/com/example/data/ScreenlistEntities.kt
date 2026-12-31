@@ -21,8 +21,8 @@ data class ProfileEntity(
     val interfaceLanguage: String = "English",
     val themeMode: String = "dark", // "dark", "light", "system"
     val accentPreset: String = "purple", // "purple", "indigo", "teal", "amber"
-    val ageFilterEnabled: Boolean = false,
-    val maxAllowedAgeTier: String = "Adult", // Strictly "7+", "13+", "16+", or "Adult"
+    val ageFilterEnabled: Boolean = true,
+    val maxAllowedAgeTier: String = "16+", // Strictly "7+", "13+", "16+", or "Adult"
     val isOwner: Boolean = false,
     val pinSaltBase64: String? = null,
     val pinHashBase64: String? = null,

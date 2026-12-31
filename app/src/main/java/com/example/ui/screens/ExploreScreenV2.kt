@@ -1,8 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Badge
@@ -53,26 +60,33 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.data.tmdb.FranchiseCollectionResult
 import com.example.data.tmdb.HomeCategorySpec
 import com.example.data.tmdb.MediaItem
@@ -114,6 +128,7 @@ fun ExploreScreenV2(
     onAddAllFranchise: (FranchiseCollectionResult, WatchStatus, String?, String?) -> Unit = { _, _, _, _ -> },
     onItemClick: (MediaItem) -> Unit,
     onRetry: () -> Unit,
+    onLoadMoreSearch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -128,7 +143,39 @@ fun ExploreScreenV2(
     val searchPlaceholder = when (mode) {
         ExploreMode.MOVIES -> "Search movies"
         ExploreMode.TV -> "Search TV series"
+        ExploreMode.ANIME_CARTOONS -> "Search anime & cartoons"
         ExploreMode.FRANCHISES -> "Search franchises"
+    }
+
+    val density = LocalDensity.current
+    var isSearchHeaderVisible by remember { mutableStateOf(true) }
+    var searchHeaderHeightPx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(listState) {
+        var prevIndex = listState.firstVisibleItemIndex
+        var prevOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (idx, off) ->
+                if (idx == 0 && off <= 28) {
+                    isSearchHeaderVisible = true
+                } else {
+                    val movedDown = idx > prevIndex || (idx == prevIndex && off - prevOffset > 10)
+                    val movedUp = idx < prevIndex || (idx == prevIndex && prevOffset - off > 10)
+                    if (movedDown && (idx > 0 || off > 90)) {
+                        isSearchHeaderVisible = false
+                    } else if (movedUp) {
+                        isSearchHeaderVisible = true
+                    }
+                }
+                prevIndex = idx
+                prevOffset = off
+            }
+    }
+
+    val headerTopDp = if (searchHeaderHeightPx > 0) {
+        with(density) { searchHeaderHeightPx.toDp() }
+    } else {
+        132.dp
     }
 
     Box(
@@ -154,7 +201,7 @@ fun ExploreScreenV2(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(top = 14.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(top = headerTopDp + 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -164,139 +211,18 @@ fun ExploreScreenV2(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = buildAnnotatedString {
                             withStyle(SpanStyle(color = colors.onBackground)) { append("Find your next ") }
                             withStyle(SpanStyle(color = colors.primary)) { append("great watch.") }
                         },
-                        fontSize = 28.sp,
-                        lineHeight = 32.sp,
+                        fontSize = 26.sp,
+                        lineHeight = 30.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = (-0.6).sp
                     )
-                }
-            }
-
-            // Search Bar + Playful Idle Snow Buddies + Mode Pills
-            item(key = "explore_search_row") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = state.searchQuery,
-                            onValueChange = onQueryChange,
-                            placeholder = {
-                                Text(
-                                    searchPlaceholder,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            trailingIcon = {
-                                if (state.searchQuery.isNotEmpty()) {
-                                    IconButton(onClick = onClearSearch) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Clear", tint = colors.onSurfaceVariant)
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = colors.surface,
-                                unfocusedContainerColor = colors.surface,
-                                focusedTextColor = colors.onSurface,
-                                unfocusedTextColor = colors.onSurface,
-                                focusedBorderColor = colors.primary,
-                                unfocusedBorderColor = colors.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("explore_search_input")
-                        )
-
-                        Button(
-                            onClick = onSubmitSearch,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            modifier = Modifier
-                                .height(54.dp)
-                                .testTag("explore_search_button")
-                        ) {
-                            Text("Go", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
-
-                        if (mode != ExploreMode.FRANCHISES) {
-                            Surface(
-                                onClick = { showFilterSheet = true },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (state.searchFilters.activeCount > 0) colors.primaryContainer else colors.surface,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (state.searchFilters.activeCount > 0) colors.primary else colors.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .testTag("explore_filter_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    BadgedBox(
-                                        badge = {
-                                            if (state.searchFilters.activeCount > 0) {
-                                                Badge(containerColor = colors.primary) {
-                                                    Text("${state.searchFilters.activeCount}", color = colors.onPrimary)
-                                                }
-                                            }
-                                        }
-                                    ) {
-                                        Icon(Icons.Filled.GridView, contentDescription = "Filters", tint = colors.onSurface)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 3 Mode Selector Pills: Movies | TV series | Franchises
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ExploreMode.entries.forEach { pill ->
-                            val selected = mode == pill
-                            Surface(
-                                onClick = { onExploreModeChange(pill) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) colors.primary else colors.surface,
-                                border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("pill_${pill.name.lowercase()}")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = pill.label,
-                                        color = if (selected) colors.onPrimary else colors.onSurface,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                        fontSize = 13.5.sp,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -419,6 +345,27 @@ fun ExploreScreenV2(
                             }
                         }
                     } else {
+                        item(key = "search_result_count") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${state.searchResults.size}${if (state.hasMoreSearchResults) "+" else ""} results found",
+                                    color = colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (state.searchFilters.activeCount > 0) {
+                                    TextButton(onClick = onClearFilters, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                        Text("Clear filters", color = colors.primary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
                         val rows = state.searchResults.chunked(3)
                         items(rows) { trio ->
                             Row(
@@ -444,6 +391,42 @@ fun ExploreScreenV2(
                                 repeat(3 - trio.size) { Spacer(modifier = Modifier.weight(1f)) }
                             }
                         }
+                        if (state.hasMoreSearchResults || state.isLoadingMoreSearch) {
+                            item(key = "search_load_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (state.isLoadingMoreSearch) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.padding(12.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.primary
+                                            )
+                                            Text("Loading more titles…", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = onLoadMoreSearch,
+                                            border = BorderStroke(1.dp, colors.primary),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("search_load_more_button")
+                                        ) {
+                                            Text("Load More Results", color = colors.primary, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -455,6 +438,152 @@ fun ExploreScreenV2(
                             onCategoryClick = { onCategoryClick(shelf.spec) },
                             onItemClick = onItemClick
                         )
+                    }
+                }
+            }
+        }
+
+        // Quick-return floating Search Bar + Mode Selector Pills (hides on scroll down, immediately returns on ANY scroll up!)
+        AnimatedVisibility(
+            visible = isSearchHeaderVisible,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Surface(
+                color = colors.background.copy(alpha = 0.96f),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0) {
+                            searchHeaderHeightPx = coords.size.height
+                        }
+                    }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        var searchText by remember(state.searchQuery) { mutableStateOf(state.searchQuery) }
+                        OutlinedTextField(
+                            value = searchText,
+                            onValueChange = { newVal ->
+                                searchText = newVal
+                                onQueryChange(newVal)
+                            },
+                            placeholder = {
+                                Text(
+                                    searchPlaceholder,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingIcon = {
+                                if (state.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = onClearSearch) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Clear", tint = colors.onSurfaceVariant)
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch() }),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = colors.surface,
+                                unfocusedContainerColor = colors.surface,
+                                focusedTextColor = colors.onSurface,
+                                unfocusedTextColor = colors.onSurface,
+                                focusedBorderColor = colors.primary,
+                                unfocusedBorderColor = colors.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("explore_search_input")
+                        )
+
+                        Button(
+                            onClick = onSubmitSearch,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("explore_search_button")
+                        ) {
+                            Text("Go", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+
+                        if (mode != ExploreMode.FRANCHISES) {
+                            Surface(
+                                onClick = { showFilterSheet = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (state.searchFilters.activeCount > 0) colors.primaryContainer else colors.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (state.searchFilters.activeCount > 0) colors.primary else colors.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .testTag("explore_filter_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (state.searchFilters.activeCount > 0) {
+                                                Badge(containerColor = colors.primary) {
+                                                    Text("${state.searchFilters.activeCount}", color = colors.onPrimary)
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Filled.GridView, contentDescription = "Filters", tint = colors.onSurface)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Mode Selector Pills: Movies | TV series | Anime & Cartoons | Franchises
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ExploreMode.entries.forEach { pill ->
+                            val selected = mode == pill
+                            Surface(
+                                onClick = { onExploreModeChange(pill) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) colors.primary else colors.surface,
+                                border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("pill_${pill.name.lowercase()}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                ) {
+                                    Text(
+                                        text = pill.label,
+                                        color = if (selected) colors.onPrimary else colors.onSurface,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -485,6 +614,46 @@ fun ExploreScreenV2(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    Text("Content Type", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TmdbGenres.contentTypeOptions.forEach { typeLabel ->
+                            FilterChip(
+                                selected = draft.contentType == typeLabel,
+                                onClick = { draft = draft.copy(contentType = typeLabel) },
+                                label = { Text(typeLabel) }
+                            )
+                        }
+                    }
+                    Text("Special Category", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TmdbGenres.specialStatusOptions.forEach { special ->
+                            FilterChip(
+                                selected = draft.specialStatus == special,
+                                onClick = { draft = draft.copy(specialStatus = special) },
+                                label = { Text(special) }
+                            )
+                        }
+                    }
+                    Text("Sort By", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TmdbGenres.sortOptions.forEach { (label, key) ->
+                            FilterChip(
+                                selected = draft.sortBy == key,
+                                onClick = { draft = draft.copy(sortBy = key) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    Text("Release Era", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TmdbGenres.releaseEraOptions.forEach { era ->
+                            FilterChip(
+                                selected = draft.releaseEra == era,
+                                onClick = { draft = draft.copy(releaseEra = era) },
+                                label = { Text(era) }
+                            )
+                        }
+                    }
                     Text("Original Language", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TmdbLanguages.filterOptions.forEach { (label, iso) ->
@@ -559,12 +728,23 @@ private fun PosterThumb(
             .background(colors.surfaceVariant)
             .clickable(onClick = onClick)
     ) {
-        AsyncImage(
-            model = item.posterUrl,
-            contentDescription = item.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        if (!item.posterUrl.isNullOrBlank()) {
+            SubcomposeAsyncImage(
+                model = item.posterUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize(),
+                loading = {
+                    PosterFallbackCard(item = item)
+                },
+                error = {
+                    PosterFallbackCard(item = item)
+                }
+            )
+        } else {
+            PosterFallbackCard(item = item)
+        }
         if (item.rating > 0) {
             Surface(
                 shape = RoundedCornerShape(6.dp),
@@ -583,20 +763,51 @@ private fun PosterThumb(
                 }
             }
         }
-        if (isAdult) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = colors.error.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(5.dp)
-            ) {
+    }
+}
+
+@Composable
+private fun PosterFallbackCard(item: MediaItem) {
+    val seed = kotlin.math.abs(item.title.hashCode())
+    val palette = listOf(
+        Color(0xFF1A233A) to Color(0xFF0E1424),
+        Color(0xFF2B192E) to Color(0xFF140D18),
+        Color(0xFF162C2B) to Color(0xFF0B181A),
+        Color(0xFF2F2316) to Color(0xFF17110B),
+        Color(0xFF1C2733) to Color(0xFF0D141C)
+    )[seed % 5]
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brush.verticalGradient(listOf(palette.first, palette.second)))
+            .padding(8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Movie,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.35f),
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = item.title,
+                color = Color.White.copy(alpha = 0.90f),
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.year.isNotBlank()) {
                 Text(
-                    text = "ADULT",
-                    color = colors.onError,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    text = item.year,
+                    color = Color.White.copy(alpha = 0.55f),
+                    fontSize = 9.5.sp
                 )
             }
         }

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,7 +40,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CollectionsBookmark
-import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
@@ -69,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -91,9 +93,7 @@ import com.example.data.tmdb.RichMediaDetail
 import com.example.data.tmdb.TmdbEpisodeDto
 import com.example.data.tmdb.TmdbMediaType
 import com.example.model.WatchStatus
-import com.example.ui.components.GenreAtmosphereOverlay
 import com.example.ui.components.MovieAtmosphere
-import com.example.ui.components.PosterNameCutoutDialog
 import com.example.ui.components.TmdbPosterCard
 import com.example.ui.theme.EmeraldWatched
 import com.example.ui.theme.GoldRating
@@ -115,7 +115,7 @@ fun DetailScreen(
     onSelectItem: (MediaItem) -> Unit,
     onSelectSeason: (Int) -> Unit,
     onToggleEpisode: (Int, Int, Boolean) -> Unit,
-    onSaveMemberships: (WatchStatus, Set<String>) -> Unit,
+    onSaveMemberships: (WatchStatus, Set<String>, Boolean) -> Unit,
     onCreateCollection: (String) -> Unit,
     offlineSaveEnabled: Boolean = false,
     onToggleOfflineSave: (Boolean) -> Unit = {},
@@ -130,7 +130,6 @@ fun DetailScreen(
     }
 
     var showCollectionSheet by remember { mutableStateOf(false) }
-    var showCutoutDialog by remember { mutableStateOf(false) }
     var activeSeasonNum by remember(item.tmdbId, detail.seasons) {
         mutableIntStateOf(detail.seasons.firstOrNull()?.seasonNumber ?: 1)
     }
@@ -164,36 +163,61 @@ fun DetailScreen(
             .verticalScroll(scrollState)
             .navigationBarsPadding()
     ) {
-        // Full-bleed Backdrop + Unique Per-Movie Theme & Animation
+        // Distinct wide landscape scene banner — strictly a DIFFERENT picture from the portrait poster below!
+        val distinctLandscapeUrl = detail.alternateBackdropUrl
+            ?.takeIf { it.isNotBlank() && it != item.posterUrl }
+            ?: item.backdropUrl?.takeIf { it.isNotBlank() && it != item.posterUrl }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(16f / 9f)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            atmosphere.accentColor.copy(alpha = 0.36f),
+                            themedBg,
+                            atmosphere.secondaryColor.copy(alpha = 0.28f)
+                        )
+                    )
+                )
         ) {
-            AsyncImage(
-                model = item.backdropUrl ?: item.posterUrl,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (!distinctLandscapeUrl.isNullOrBlank()) {
+                // Full distinct 16:9 widescreen scene image — clean and unobstructed!
+                AsyncImage(
+                    model = distinctLandscapeUrl,
+                    contentDescription = "${item.title} landscape scene",
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                // Pure ambient widescreen mood stage when source has no separate 16:9 landscape still
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                listOf(
+                                    atmosphere.accentColor.copy(alpha = 0.48f),
+                                    atmosphere.secondaryColor.copy(alpha = 0.24f),
+                                    Color(0xFF060812)
+                                )
+                            )
+                        )
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.42f),
-                                0.52f to themedBg.copy(alpha = 0.42f),
+                                0.0f to Color.Black.copy(alpha = 0.24f),
+                                0.65f to Color.Transparent,
                                 1.0f to themedBg
                             )
                         )
                     )
-            )
-            // Distinct genre-matched AND movie-seeded live Canvas animation!
-            GenreAtmosphereOverlay(
-                atmosphere = atmosphere,
-                seedKey = item.tmdbId,
-                modifier = Modifier.fillMaxSize()
             )
             IconButton(
                 onClick = onBack,
@@ -205,34 +229,6 @@ fun DetailScreen(
                     .testTag("detail_back_button")
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-            }
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.58f),
-                border = BorderStroke(1.dp, atmosphere.accentColor.copy(alpha = 0.7f)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(top = 12.dp, end = 12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(atmosphere.accentColor)
-                    )
-                    Text(
-                        text = atmosphere.label,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
             }
         }
 
@@ -274,80 +270,14 @@ fun DetailScreen(
                         }
                     }
                     Text(
-                        text = "${item.mediaType.label} • ${item.languageEnglish}${if (detail.numberOfSeasons > 0) " • ${detail.numberOfSeasons} Seasons" else ""}",
+                        text = buildString {
+                            append("${item.mediaType.label} • ${item.languageEnglish}")
+                            if (detail.numberOfSeasons > 0) append(" • ${detail.numberOfSeasons} Seasons")
+                            if (item.adult) append(" • 18+ Mature")
+                        },
                         color = if (isDark) atmosphere.accentColor else colors.primary,
                         style = MaterialTheme.typography.labelMedium
                     )
-                }
-            }
-
-            // Genuine Fan Score & Verdict Card (TMDB rating + vote count + honest pick label)
-            if (item.rating > 0.0) {
-                val score = item.rating.coerceIn(0.0, 10.0)
-                val (verdict, verdictColor) = when {
-                    score >= 8.2 && detail.voteCount >= 500 -> "Masterpiece • Must Watch" to EmeraldWatched
-                    score >= 7.5 -> "Crowd Pleaser • Highly Recommended" to GoldRating
-                    score >= 6.6 -> "Solid Watch • Fans Enjoyed It" to atmosphere.accentColor
-                    score >= 5.5 -> "Mixed Reviews • Watch Trailer First" to colors.onSurfaceVariant
-                    else -> "Niche Pick • Polarizing Rating" to Color(0xFFFF6B9E)
-                }
-                val topGenres = detail.genres.take(2).joinToString(" & ").ifBlank { atmosphere.label }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = themedSurface,
-                    border = BorderStroke(1.dp, (if (isDark) atmosphere.accentColor else colors.primary).copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Filled.Star, contentDescription = null, tint = GoldRating, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = "%.1f / 10".format(score),
-                                    color = colors.onSurface,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.sp
-                                )
-                                if (detail.voteCount > 0) {
-                                    Text(
-                                        text = "(%,d fan votes)".format(detail.voteCount),
-                                        color = colors.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                            Text(
-                                text = atmosphere.label,
-                                color = if (isDark) atmosphere.accentColor else colors.primary,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(colors.outlineVariant.copy(alpha = 0.4f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth((score / 10.0).toFloat())
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Brush.horizontalGradient(listOf(verdictColor, atmosphere.secondaryColor)))
-                            )
-                        }
-                        Text(
-                            text = "$verdict • Best for $topGenres fans",
-                            color = colors.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
                 }
             }
 
@@ -406,31 +336,6 @@ fun DetailScreen(
                         color = colors.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            if (!item.posterUrl.isNullOrBlank()) {
-                OutlinedButton(
-                    onClick = { showCutoutDialog = true },
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("detail_cut_poster_sticker_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ContentCut,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Cut Name from Poster (Sticker)",
-                        color = colors.onBackground,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
                     )
                 }
             }
@@ -571,17 +476,101 @@ fun DetailScreen(
 
             // Official OTT Platforms Card (TMDB Watch Providers ONLY)
             SectionCard(title = "Official OTT Platforms", icon = Icons.Filled.LiveTv) {
-                val hasAny = detail.providersStream.isNotEmpty() || detail.providersRent.isNotEmpty() || detail.providersBuy.isNotEmpty()
+                val hasAny = detail.providersFree.isNotEmpty() || detail.providersStream.isNotEmpty() ||
+                    detail.providersRent.isNotEmpty() || detail.providersBuy.isNotEmpty()
                 if (!hasAny) {
                     Text(
-                        "No regional streaming info listed on TMDB yet. Official providers only.",
+                        "No regional streaming info listed yet. Check availability below.",
                         color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
                 } else {
+                    if (detail.providersFree.isNotEmpty()) ProviderGroup("Free / Ad-Supported", detail.providersFree, detail.providersLink, openUrl)
                     if (detail.providersStream.isNotEmpty()) ProviderGroup("Stream", detail.providersStream, detail.providersLink, openUrl)
                     if (detail.providersRent.isNotEmpty()) ProviderGroup("Rent", detail.providersRent, detail.providersLink, openUrl)
                     if (detail.providersBuy.isNotEmpty()) ProviderGroup("Buy", detail.providersBuy, detail.providersLink, openUrl)
+                }
+            }
+
+            // Verified Free & Official Watch Links (never fake YouTube full-movie links for paid titles!)
+            SectionCard(title = "Where to Watch / Free Availability", icon = Icons.Filled.PlayArrow) {
+                val encodedFull = URLEncoder.encode("${item.title} ${item.year}".trim(), "UTF-8")
+                val encodedYtFree = URLEncoder.encode("${item.title} ${item.year} free full movie", "UTF-8")
+                val releaseYear = item.year.toIntOrNull() ?: 9999
+                val isLikelyPublicDomain = releaseYear in 1890..1969 || 99 in item.genreIds
+                val isAnime = 16 in item.genreIds && item.originalLanguage.equals("ja", true)
+                val ytFreeListed = detail.providersFree.any { it.name.contains("YouTube", ignoreCase = true) }
+                val links = buildList {
+                    if (ytFreeListed || isLikelyPublicDomain) {
+                        add("Watch Free on YouTube" to "https://www.youtube.com/results?search_query=$encodedYtFree")
+                    }
+                    detail.providersFree.forEach { p ->
+                        if (!p.name.contains("YouTube", ignoreCase = true)) {
+                            val dest = when {
+                                p.name.contains("Tubi", true) -> "https://tubitv.com/search/$encodedFull"
+                                p.name.contains("Plex", true) -> "https://watch.plex.tv/search?q=$encodedFull"
+                                p.name.contains("Pluto", true) -> "https://pluto.tv/search/details?query=$encodedFull"
+                                p.name.contains("JioCinema", true) -> "https://www.jiocinema.com/search/$encodedFull"
+                                p.name.contains("MX Player", true) -> "https://www.mxplayer.in/search?q=$encodedFull"
+                                else -> detail.providersLink ?: "https://www.justwatch.com/in/search?q=$encodedFull"
+                            }
+                            add("Free on ${p.name}" to dest)
+                        }
+                    }
+                    if (isLikelyPublicDomain) {
+                        add("Internet Archive (Public Domain)" to "https://archive.org/search?query=$encodedFull")
+                    }
+                    if (isAnime) {
+                        add("Crunchyroll" to "https://www.crunchyroll.com/search?q=$encodedFull")
+                    }
+                    add("JustWatch Live Availability" to (detail.providersLink ?: "https://www.justwatch.com/in/search?q=$encodedFull"))
+                }.distinctBy { it.first }
+                if (detail.providersFree.isEmpty() && !isLikelyPublicDomain && detail.providersStream.isNotEmpty()) {
+                    Text(
+                        text = "Currently streaming via ${detail.providersStream.joinToString(", ") { it.name }} (not free on YouTube).",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } else if (detail.providersFree.isEmpty() && !isLikelyPublicDomain) {
+                    Text(
+                        text = "No verified free full stream listed right now — check live regional platforms on JustWatch.",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    links.forEach { (label, url) ->
+                        Surface(
+                            onClick = { openUrl(url) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f)),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = colors.onSurface,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Open $label",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -733,6 +722,7 @@ fun DetailScreen(
             sheetState = sheetState,
             containerColor = colors.surface
         ) {
+            val defaultNoteName = if (item.mediaType == TmdbMediaType.TV) "Series" else "Movies"
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -831,9 +821,35 @@ fun DetailScreen(
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceVariant.copy(alpha = 0.55f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("save_to_notes_toggle"),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = EmeraldWatched,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-saved to \"$defaultNoteName\" Note", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Saves strictly into your default \"$defaultNoteName\" note (no extra notes created)",
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+
                 Button(
                     onClick = {
-                        onSaveMemberships(draftStatus, draftCols)
+                        onSaveMemberships(draftStatus, draftCols, true)
                         showCollectionSheet = false
                     },
                     modifier = Modifier
@@ -845,18 +861,6 @@ fun DetailScreen(
                 }
             }
         }
-    }
-
-    if (showCutoutDialog) {
-        PosterNameCutoutDialog(
-            movieTitle = item.title,
-            posterUrl = item.posterUrl,
-            onDismiss = { showCutoutDialog = false },
-            onSaveCroppedBitmap = { bitmap ->
-                onSaveManualCutout(item, bitmap)
-                showCutoutDialog = false
-            }
-        )
     }
 }
 

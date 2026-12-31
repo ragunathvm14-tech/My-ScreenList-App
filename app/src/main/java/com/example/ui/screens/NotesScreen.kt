@@ -2,8 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,13 +31,18 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -43,10 +50,12 @@ import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +109,8 @@ fun NotesScreen(
     onTogglePin: (MovieNoteEntity) -> Unit,
     onToggleArchive: (MovieNoteEntity) -> Unit,
     onToggleHide: (MovieNoteEntity) -> Unit = {},
+    onDuplicateNote: (MovieNoteEntity) -> Unit = {},
+    onDeleteNote: (String) -> Unit = {},
     onRequestUnlockVault: (onUnlocked: () -> Unit) -> Unit = {},
     onLockVault: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -112,11 +123,20 @@ fun NotesScreen(
 
     var query by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var isGridView by remember { mutableStateOf(false) }
+    var actionTargetNote by remember { mutableStateOf<MovieNoteEntity?>(null) }
     var selectedFolder by remember { mutableStateOf("All") }
     var showArchived by remember { mutableStateOf(false) }
     var showHidden by remember { mutableStateOf(false) }
     var sortOrder by remember { mutableStateOf(NoteSortOrder.UPDATED) }
     var showSortMenu by remember { mutableStateOf(false) }
+
+    val totalStickersCount = remember(state.notes) {
+        state.notes.filterNot { it.isHidden }.sumOf { NoteCodec.parseStickers(it.stickersJson).size }
+    }
+    val totalTasksPending = remember(state.notes) {
+        state.notes.filterNot { it.isHidden }.sumOf { n -> NoteCodec.parseChecklist(n.checklistJson).count { !it.checked } }
+    }
 
     // If vault gets locked elsewhere, automatically drop out of hidden view
     val effectiveShowHidden = showHidden && state.isVaultUnlocked
@@ -180,6 +200,16 @@ fun NotesScreen(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(
+                            onClick = { isGridView = !isGridView },
+                            modifier = Modifier.testTag("notes_grid_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isGridView) Icons.Filled.ViewAgenda else Icons.Filled.GridView,
+                                contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
+                                tint = colors.onBackground
+                            )
+                        }
                         IconButton(
                             onClick = { showSearch = !showSearch },
                             modifier = Modifier.testTag("notes_search_toggle")
@@ -310,6 +340,24 @@ fun NotesScreen(
                         }
                     }
 
+                    // Unique compact summary strip (only on main Notes view)
+                    if (!effectiveShowHidden && !showArchived) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${filteredNotes.size} notes  •  $totalStickersCount movie stickers  •  $totalTasksPending tasks",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
                     AnimatedVisibility(visible = showSearch) {
                         OutlinedTextField(
                             value = query,
@@ -394,6 +442,32 @@ fun NotesScreen(
                         )
                     }
                 }
+            } else if (isGridView) {
+                val rows = filteredNotes.chunked(2)
+                items(rows, key = { row -> "grid_${row.joinToString("_") { it.id }}" }) { pair ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { note ->
+                            MiuiNoteRowCard(
+                                note = note,
+                                defaultCardBg = cardBgDefault,
+                                isDark = isDark,
+                                compactGrid = true,
+                                onClick = { onOpenNote(note) },
+                                onLongClick = { actionTargetNote = note },
+                                onTogglePin = { onTogglePin(note) },
+                                onToggleHide = { onToggleHide(note) },
+                                showUnhideIcon = effectiveShowHidden,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             } else {
                 items(filteredNotes, key = { "note_${it.id}" }) { note ->
                     MiuiNoteRowCard(
@@ -401,6 +475,7 @@ fun NotesScreen(
                         defaultCardBg = cardBgDefault,
                         isDark = isDark,
                         onClick = { onOpenNote(note) },
+                        onLongClick = { actionTargetNote = note },
                         onTogglePin = { onTogglePin(note) },
                         onToggleHide = { onToggleHide(note) },
                         showUnhideIcon = effectiveShowHidden,
@@ -430,14 +505,81 @@ fun NotesScreen(
             )
         }
     }
+
+    // Long-press quick actions dialog (Samsung / MIUI / OPPO / iQOO Notes)
+    actionTargetNote?.let { target ->
+        AlertDialog(
+            onDismissRequest = { actionTargetNote = null },
+            title = { Text(target.title.ifBlank { "Untitled Note" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onTogglePin(target); actionTargetNote = null },
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (target.isPinned) "Unpin Note" else "Pin to Top")
+                    }
+                    OutlinedButton(
+                        onClick = { onDuplicateNote(target); actionTargetNote = null },
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Duplicate Note")
+                    }
+                    OutlinedButton(
+                        onClick = { onToggleArchive(target); actionTargetNote = null },
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (target.isArchived) "Unarchive" else "Archive Note")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (target.isHidden) {
+                                onToggleHide(target)
+                            } else {
+                                onRequestUnlockVault { onToggleHide(target) }
+                            }
+                            actionTargetNote = null
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(if (target.isHidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (target.isHidden) "Unhide Note" else "Hide in Vault")
+                    }
+                    OutlinedButton(
+                        onClick = { onDeleteNote(target.id); actionTargetNote = null },
+                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth().height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = colors.error, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Delete Note", color = colors.error)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { actionTargetNote = null }) { Text("Cancel") }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MiuiNoteRowCard(
     note: MovieNoteEntity,
     defaultCardBg: Color,
     isDark: Boolean,
+    compactGrid: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onTogglePin: () -> Unit,
     onToggleHide: () -> Unit = {},
     showUnhideIcon: Boolean = false,
@@ -474,10 +616,51 @@ private fun MiuiNoteRowCard(
         shadowElevation = if (isDark) 0.dp else 1.dp,
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag("note_card_${note.id}")
     ) {
-        Row(
+        if (compactGrid) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = displayTitle,
+                        color = colors.onSurface,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (note.isPinned) {
+                        Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = MiuiPinGold, modifier = Modifier.size(13.dp))
+                    }
+                }
+                Text(
+                    text = previewLine,
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (stickers.isNotEmpty()) {
+                    MoviePosterSticker(sticker = stickers.first(), compact = true)
+                }
+                Text(
+                    text = dateLine,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                    fontSize = 11.sp
+                )
+            }
+        } else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 16.dp),

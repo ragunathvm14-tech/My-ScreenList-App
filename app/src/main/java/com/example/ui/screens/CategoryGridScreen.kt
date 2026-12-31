@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -38,6 +39,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +79,23 @@ fun CategoryGridScreen(
     val displayTitle = titleOverride ?: spec?.title.orEmpty()
     var showAddAllDialog by remember { mutableStateOf(false) }
 
+    val gridState = rememberLazyGridState()
+    val shouldLoadMore by remember(showLoadMore, isLoading, items.size) {
+        derivedStateOf {
+            if (!showLoadMore || isLoading || items.isEmpty()) {
+                false
+            } else {
+                val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= items.size - 6
+            }
+        }
+    }
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) {
+            onLoadMore()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -95,14 +115,22 @@ fun CategoryGridScreen(
                     tint = colors.onBackground
                 )
             }
-            Text(
-                text = displayTitle,
-                color = colors.onBackground,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayTitle,
+                    color = colors.onBackground,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (items.isNotEmpty()) {
+                    Text(
+                        text = if (showLoadMore) "${items.size} loaded • scroll for more" else "${items.size} titles",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
             if (!showLoadMore && onAddAllToCollection != null && items.isNotEmpty()) {
                 Button(
                     onClick = { showAddAllDialog = true },
@@ -120,6 +148,7 @@ fun CategoryGridScreen(
         }
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(3),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

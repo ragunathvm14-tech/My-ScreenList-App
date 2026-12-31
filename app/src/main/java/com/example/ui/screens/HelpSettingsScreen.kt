@@ -490,48 +490,122 @@ fun HelpSettingsScreen(
             }
             HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(horizontal = 16.dp))
 
-            // 3. Parental Control (Adult Toggle + 7+, 13+, 16+, Adult tiers)
+            // 3. Application Mode: Normal Mode vs Adult Mode
+            activeProfile?.let { profile ->
+                val isAdultMode = !profile.ageFilterEnabled
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Application Mode",
+                        color = colors.onSurface,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Choose Normal Mode (strictly family & general catalog) or Adult Mode (unlocks 18+ mature cinema, uncut editions & adult catalog across all categories).",
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            onClick = { onSetAgeFilter(true) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (!isAdultMode) colors.primaryContainer else colors.surface,
+                            border = BorderStroke(1.dp, if (!isAdultMode) colors.primary else colors.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(56.dp)
+                                .testTag("normal_mode_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = if (!isAdultMode) colors.primary else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Normal Mode",
+                                    color = if (!isAdultMode) colors.onPrimaryContainer else colors.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { onSetAgeFilter(false) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isAdultMode) colors.errorContainer else colors.surface,
+                            border = BorderStroke(1.dp, if (isAdultMode) colors.error else colors.outlineVariant),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(56.dp)
+                                .testTag("adult_mode_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = if (isAdultMode) colors.error else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Adult Mode",
+                                    color = if (isAdultMode) colors.onErrorContainer else colors.onSurface,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = colors.outlineVariant, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 4. Parental Control Age Limit (7+, 13+, 16+, Adult)
             SettingsMenuRow(
                 icon = Icons.Filled.FamilyRestroom,
                 title = "Parental Control",
                 subtitle = if (state.filter18Plus) {
-                    "Adult filter ON • Showing up to ${state.maxAllowedAgeTier}"
+                    "Family Limit ON • Showing up to ${state.maxAllowedAgeTier}"
                 } else {
-                    "Adult filter OFF • Showing all ratings"
+                    "Unrestricted up to ${state.maxAllowedAgeTier}"
                 },
                 expanded = expandParental,
                 isExpandable = true,
                 onClick = { expandParental = !expandParental }
             )
             AnimatedVisibility(visible = expandParental && activeProfile != null) {
-                activeProfile?.let { profile ->
+                activeProfile?.let { _ ->
                     Column(
                         modifier = Modifier.padding(start = 58.dp, end = 16.dp, bottom = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Filter Adult Movies", color = colors.onSurface, style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = if (profile.ageFilterEnabled) "ON — Hides adult movies" else "OFF — Shows all movies & series",
-                                    color = colors.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            Switch(checked = profile.ageFilterEnabled, onCheckedChange = onSetAgeFilter)
-                        }
-
                         Text("Age Rating Limit", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TmdbGenres.parentalTierOptions.forEach { tier ->
                                 FilterChip(
                                     selected = state.maxAllowedAgeTier == tier,
                                     onClick = { onSetMaxAgeTier(tier) },
-                                    label = { Text(tier) }
+                                    label = { Text(if (tier == "Adult") "18+ / Adult" else tier) }
                                 )
                             }
                         }

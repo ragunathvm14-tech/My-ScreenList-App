@@ -52,6 +52,7 @@ import java.util.UUID
 enum class ExploreMode(val label: String) {
     MOVIES("Movies"),
     TV("TV series"),
+    ANIME_CARTOONS("Anime & Cartoons"),
     FRANCHISES("Franchises")
 }
 
@@ -68,19 +69,27 @@ data class HomeShelfState(
 )
 
 data class SearchFilterState(
+    val contentType: String = "Default",
     val languageIso: String = "",
     val dubbedLanguageIso: String = "",
     val genreId: String = "",
     val ottProviderId: String = "",
-    val ageRating: String = "All"
+    val ageRating: String = "All",
+    val releaseEra: String = "All",
+    val sortBy: String = "relevance",
+    val specialStatus: String = "All"
 ) {
     val activeCount: Int
         get() = listOf(
+            contentType != "Default",
             languageIso.isNotBlank(),
             dubbedLanguageIso.isNotBlank(),
             genreId.isNotBlank(),
             ottProviderId.isNotBlank(),
-            ageRating != "All"
+            ageRating != "All",
+            releaseEra != "All",
+            sortBy != "relevance",
+            specialStatus != "All"
         ).count { it }
 }
 
@@ -110,6 +119,8 @@ data class AppUiState(
     val searchFilters: SearchFilterState = SearchFilterState(),
     val searchResults: List<MediaItem> = emptyList(),
     val isSearching: Boolean = false,
+    val isLoadingMoreSearch: Boolean = false,
+    val hasMoreSearchResults: Boolean = false,
     val searchError: String? = null,
     val recommendedItems: List<MediaItem> = emptyList(),
     val categoryRecommendations: List<CategoryRecommendationShelf> = emptyList(),
@@ -149,7 +160,7 @@ data class AppUiState(
             ?.filter { it.isNotBlank() }
             ?.distinct()
             .orEmpty()
-            .ifEmpty { listOf("ta", "en") }
+            .ifEmpty { listOf("en") }
 
     val watchedList: List<Pair<MediaItem, WatchEntryEntity>>
         get() = watchEntriesMap.values
@@ -212,6 +223,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchFilters = MutableStateFlow(SearchFilterState())
     private val _searchResults = MutableStateFlow<List<MediaItem>>(emptyList())
     private val _isSearching = MutableStateFlow(false)
+    private val _isLoadingMoreSearch = MutableStateFlow(false)
+    private val _hasMoreSearchResults = MutableStateFlow(false)
+    private val _searchPage = MutableStateFlow(1)
     private val _searchError = MutableStateFlow<String?>(null)
 
     private val _recommendedItems = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -238,6 +252,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _seasonEpisodes = MutableStateFlow<List<TmdbEpisodeDto>>(emptyList())
     val seasonEpisodes: StateFlow<List<TmdbEpisodeDto>> = _seasonEpisodes.asStateFlow()
+
+    // Direct online movie search for Notes (inserts into note only, never saves to Collection)
+    private var noteSearchJob: kotlinx.coroutines.Job? = null
+    private val _noteMovieSearchResults = MutableStateFlow<List<MediaItem>>(emptyList())
+    val noteMovieSearchResults: StateFlow<List<MediaItem>> = _noteMovieSearchResults.asStateFlow()
+
+    private val _isSearchingNoteMovies = MutableStateFlow(false)
+    val isSearchingNoteMovies: StateFlow<Boolean> = _isSearchingNoteMovies.asStateFlow()
+
+    private val _noteMovieSearchError = MutableStateFlow<String?>(null)
+    val noteMovieSearchError: StateFlow<String?> = _noteMovieSearchError.asStateFlow()
 
     // Full category grid pagination state
     private val _categoryItems = MutableStateFlow<List<MediaItem>>(emptyList())
@@ -371,6 +396,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         state.copy(notes = notesList)
     }.combine(combine(localRepo.hasVaultPasswordFlow, _isVaultUnlocked) { hasPw, unlocked -> hasPw to unlocked }) { state, (hasPw, unlocked) ->
         state.copy(hasVaultPassword = hasPw, isVaultUnlocked = unlocked)
+    }.combine(combine(_isLoadingMoreSearch, _hasMoreSearchResults) { lm, hm -> lm to hm }) { state, (lm, hm) ->
+        state.copy(isLoadingMoreSearch = lm, hasMoreSearchResults = hm)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppUiState())
 
     init {
@@ -383,34 +410,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
             _isReady.value = true
-            launch { syncExistingWatchedIntoNotes() }
+            launch { syncCollectionToDefaultNotes() }
             launch { loadOttLogos() }
             loadHomeFeeds()
             loadRecommendations()
         }
     }
 
-    private suspend fun syncExistingWatchedIntoNotes() {
-        val profile = activeProfileFlow.first() ?: return
-        val existingNotes = localRepo.observeNotes(profile.id).first()
-        val watchedNoteId = "auto_watched_${profile.id}"
-        if (existingNotes.any { it.id == watchedNoteId }) return
-        val savedMap = localRepo.savedTitlesFlow.first().associateBy { it.mediaKey }
-        val entries = localRepo.observeWatchEntries(profile.id).first()
-            .filter { it.status == WatchStatus.WATCHED.id }
-        if (entries.isEmpty()) return
-        val items = entries.mapNotNull { e ->
-            savedMap[e.titleId]?.toMediaItem()?.let { it to (e.watchDateMillis ?: e.updatedAtMillis) }
+    private fun defaultNoteTarget(profileId: String, mediaType: TmdbMediaType): Triple<String, String, String> {
+        return if (mediaType == TmdbMediaType.TV) {
+            Triple("default_series_$profileId", "Series", NoteColorTheme.INDIGO.id)
+        } else {
+            Triple("default_movies_$profileId", "Movies", NoteColorTheme.AMBER.id)
         }
-        if (items.isNotEmpty()) {
+    }
+
+    private suspend fun syncCollectionToDefaultNotes(profileIdOverride: String? = null) {
+        val profileId = profileIdOverride ?: activeProfileFlow.first()?.id ?: return
+        val savedMap = localRepo.savedTitlesFlow.first().associateBy { it.mediaKey }
+        val entries = localRepo.observeWatchEntries(profileId).first()
+        val entriesByTitle = entries.associateBy { it.titleId }
+        val profileColIds = localRepo.observeCollections(profileId).first().map { it.id }.toSet()
+        val colItems = localRepo.observeCollectionItems(profileId).first()
+            .filter { it.collectionId in profileColIds }
+        val colAddedByTitle = colItems.groupBy { it.titleId }
+            .mapValues { (_, list) -> list.maxOfOrNull { it.addedAtMillis } ?: System.currentTimeMillis() }
+
+        val activeSavedKeys = (
+            entries.filter { it.status != WatchStatus.NONE.id }.map { it.titleId } +
+                colItems.map { it.titleId }
+            ).toSet()
+
+        val allSavedItems = activeSavedKeys.mapNotNull { key ->
+            val saved = savedMap[key] ?: return@mapNotNull null
+            val entry = entriesByTitle[key]
+            val item = saved.toMediaItem()
+            val dateMillis = entry?.watchDateMillis ?: entry?.updatedAtMillis ?: colAddedByTitle[key] ?: System.currentTimeMillis()
+            val isWatched = entry?.status == WatchStatus.WATCHED.id
+            Triple(item, dateMillis, isWatched)
+        }
+
+        val (moviesNoteId, moviesTitle, moviesColor) = defaultNoteTarget(profileId, TmdbMediaType.MOVIE)
+        val movieItems = allSavedItems.filter { it.first.mediaType != TmdbMediaType.TV }
+        if (movieItems.isNotEmpty()) {
             autoAttachStickersToNote(
-                profileId = profile.id,
-                noteId = watchedNoteId,
-                noteTitle = "Movies Collection — Watched",
-                tag = "Watched Log",
-                colorKey = NoteColorTheme.AMBER.id,
-                itemsWithDates = items,
-                isWatched = true
+                profileId = profileId,
+                noteId = moviesNoteId,
+                noteTitle = moviesTitle,
+                tag = "Movies",
+                colorKey = moviesColor,
+                itemsWithStatus = movieItems
+            )
+        }
+
+        val (seriesNoteId, seriesTitle, seriesColor) = defaultNoteTarget(profileId, TmdbMediaType.TV)
+        val seriesItems = allSavedItems.filter { it.first.mediaType == TmdbMediaType.TV }
+        if (seriesItems.isNotEmpty()) {
+            autoAttachStickersToNote(
+                profileId = profileId,
+                noteId = seriesNoteId,
+                noteTitle = seriesTitle,
+                tag = "Series",
+                colorKey = seriesColor,
+                itemsWithStatus = seriesItems
             )
         }
     }
@@ -421,27 +483,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         noteTitle: String,
         tag: String,
         colorKey: String,
-        itemsWithDates: List<Pair<MediaItem, Long>>,
-        isWatched: Boolean
+        itemsWithStatus: List<Triple<MediaItem, Long, Boolean>>,
+        logoUrl: String? = null,
+        trailerYoutubeKey: String? = null,
+        trailerDirectUrl: String? = null
     ) {
-        if (itemsWithDates.isEmpty()) return
+        if (itemsWithStatus.isEmpty()) return
         val existingNote = localRepo.observeNotes(profileId).first().firstOrNull { it.id == noteId }
         val currentStickers = existingNote?.let { NoteCodec.parseStickers(it.stickersJson) }.orEmpty()
         val byKey = linkedMapOf<String, MovieStickerAttachment>()
         currentStickers.forEach { byKey[it.mediaKey] = it }
-        itemsWithDates.forEach { (item, dateMillis) ->
+        itemsWithStatus.forEach { (item, dateMillis, isItemWatched) ->
+            val prev = byKey[item.key]
+            val matchingDetail = _detailState.value?.takeIf { it.item.key == item.key }
+            val resolvedTrailer = trailerDirectUrl ?: prev?.trailerDirectUrl
+                ?: matchingDetail?.trailerDirectUrl
+                ?: tmdbRepo.getCachedDirectTrailer(item.key)
+            val resolvedYtKey = trailerYoutubeKey ?: prev?.trailerYoutubeKey ?: matchingDetail?.trailerYoutubeKey
+            val resolvedLogo = logoUrl ?: prev?.logoUrl ?: matchingDetail?.titleLogoUrl
             byKey[item.key] = MovieStickerAttachment(
                 mediaKey = item.key,
                 tmdbId = item.tmdbId,
                 mediaType = item.mediaType.wireValue,
                 title = item.title,
-                posterUrl = item.posterUrl,
-                addedDateMillis = dateMillis,
-                style = byKey[item.key]?.style ?: StickerStyle.CUTOUT.id,
+                posterUrl = item.posterUrl ?: prev?.posterUrl,
+                addedDateMillis = prev?.addedDateMillis ?: dateMillis,
+                style = prev?.style ?: StickerStyle.CUTOUT.id,
                 tiltDeg = NoteCodec.deterministicTilt(item.key),
-                isWatched = isWatched
+                isWatched = isItemWatched,
+                customCropPath = prev?.customCropPath,
+                logoUrl = resolvedLogo,
+                trailerYoutubeKey = resolvedYtKey,
+                trailerDirectUrl = resolvedTrailer
             )
         }
+        val encodedStickers = NoteCodec.encodeStickers(byKey.values.toList())
+        if (existingNote != null && existingNote.stickersJson == encodedStickers) return
         val now = System.currentTimeMillis()
         val updatedNote = (existingNote ?: MovieNoteEntity(
             id = noteId,
@@ -455,8 +532,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             createdAtMillis = now,
             updatedAtMillis = now
         )).copy(
-            stickersJson = NoteCodec.encodeStickers(byKey.values.toList()),
-            updatedAtMillis = now
+            stickersJson = encodedStickers,
+            updatedAtMillis = existingNote?.updatedAtMillis ?: now
         )
         localRepo.saveNote(updatedNote)
     }
@@ -521,6 +598,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val mappedFilter = when (mode) {
             ExploreMode.MOVIES -> HomeTypeFilter.MOVIES
             ExploreMode.TV -> HomeTypeFilter.TV
+            ExploreMode.ANIME_CARTOONS -> HomeTypeFilter.ALL
             ExploreMode.FRANCHISES -> HomeTypeFilter.MOVIES
         }
         _homeTypeFilter.value = mappedFilter
@@ -551,14 +629,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             _isHomeLoading.value = true
             _homeError.value = null
-            val targetType = if (mode == ExploreMode.TV) TmdbMediaType.TV else TmdbMediaType.MOVIE
             val filterAdult = uiState.value.filter18Plus
             val prefLangs = overridePreferredLanguages ?: uiState.value.preferredLanguageIsos
-            val specs = HomeCategories.forType(
-                type = targetType,
-                filterAdult = filterAdult,
-                preferredLanguages = prefLangs
-            )
+            val specs = if (mode == ExploreMode.ANIME_CARTOONS) {
+                HomeCategories.ANIME_CARTOONS_CATEGORIES
+            } else {
+                val targetType = if (mode == ExploreMode.TV) TmdbMediaType.TV else TmdbMediaType.MOVIE
+                HomeCategories.forType(
+                    type = targetType,
+                    filterAdult = filterAdult,
+                    preferredLanguages = prefLangs
+                )
+            }
 
             _homeShelves.value = specs.map { HomeShelfState(it, isLoading = true) }
 
@@ -566,7 +648,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 async {
                     val res = tmdbRepo.fetchCategory(
                         spec = spec,
-                        overrideType = targetType,
+                        overrideType = spec.mediaType,
                         page = 1,
                         filterAdult = filterAdult
                     )
@@ -690,6 +772,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery.value = ""
         _searchResults.value = emptyList()
         _franchiseSearchResults.value = emptyList()
+        _searchPage.value = 1
+        _hasMoreSearchResults.value = false
         _searchError.value = null
     }
 
@@ -697,13 +781,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val mode = _exploreMode.value
             val query = _searchQuery.value.trim()
-            if (query.isBlank() && _searchFilters.value.activeCount == 0) {
+            val filters = _searchFilters.value
+            if (query.isBlank() && filters.activeCount == 0) {
                 _searchResults.value = emptyList()
                 _franchiseSearchResults.value = emptyList()
+                _searchPage.value = 1
+                _hasMoreSearchResults.value = false
                 return@launch
             }
 
             _isSearching.value = true
+            _searchPage.value = 1
+            _hasMoreSearchResults.value = false
             _searchError.value = null
 
             if (mode == ExploreMode.FRANCHISES) {
@@ -715,25 +804,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _searchError.value = it.message ?: "Franchise search failed"
                 }
             } else {
-                val strictType = if (mode == ExploreMode.TV) TmdbMediaType.TV else TmdbMediaType.MOVIE
-                val res = tmdbRepo.search(
+                val effectiveType: TmdbMediaType? = when (filters.contentType) {
+                    "All", "Anime", "Cartoons" -> null
+                    "Movies" -> TmdbMediaType.MOVIE
+                    "TV Series" -> TmdbMediaType.TV
+                    else -> when (mode) {
+                        ExploreMode.TV -> TmdbMediaType.TV
+                        ExploreMode.ANIME_CARTOONS -> null
+                        else -> TmdbMediaType.MOVIE
+                    }
+                }
+                val isAnimeSearch = filters.contentType == "Anime" || (mode == ExploreMode.ANIME_CARTOONS && filters.contentType == "Default")
+                val isCartoonSearch = filters.contentType == "Cartoons" || (mode == ExploreMode.ANIME_CARTOONS && filters.contentType == "Default")
+                val res = tmdbRepo.searchPaged(
                     query = query,
-                    mediaTypeFilter = strictType,
-                    languageIso = _searchFilters.value.languageIso,
-                    dubbedLanguageIso = _searchFilters.value.dubbedLanguageIso,
-                    genreId = _searchFilters.value.genreId,
-                    ottProviderId = _searchFilters.value.ottProviderId,
-                    ageRating = _searchFilters.value.ageRating,
-                    filterAdult = uiState.value.filter18Plus
+                    mediaTypeFilter = effectiveType,
+                    languageIso = filters.languageIso,
+                    dubbedLanguageIso = filters.dubbedLanguageIso,
+                    genreId = if (mode == ExploreMode.ANIME_CARTOONS && filters.genreId.isBlank()) "16" else filters.genreId,
+                    ottProviderId = filters.ottProviderId,
+                    ageRating = filters.ageRating,
+                    releaseEra = filters.releaseEra,
+                    sortBy = filters.sortBy,
+                    specialStatus = filters.specialStatus,
+                    animeOnly = filters.contentType == "Anime" || (isAnimeSearch && !isCartoonSearch),
+                    cartoonOnly = isCartoonSearch,
+                    filterAdult = uiState.value.filter18Plus,
+                    page = 1
                 )
-                res.onSuccess {
-                    _searchResults.value = it
+                res.onSuccess { (items, hasMore) ->
+                    _searchResults.value = items
+                    _hasMoreSearchResults.value = hasMore
                     _franchiseSearchResults.value = emptyList()
                 }.onFailure {
                     _searchError.value = it.message ?: "Search failed"
                 }
             }
             _isSearching.value = false
+        }
+    }
+
+    fun loadMoreSearchResults() {
+        if (_isLoadingMoreSearch.value || _isSearching.value || !_hasMoreSearchResults.value) return
+        val mode = _exploreMode.value
+        if (mode == ExploreMode.FRANCHISES) return
+        viewModelScope.launch {
+            _isLoadingMoreSearch.value = true
+            val nextPage = _searchPage.value + 1
+            val filters = _searchFilters.value
+            val query = _searchQuery.value.trim()
+            val effectiveType: TmdbMediaType? = when (filters.contentType) {
+                "All", "Anime", "Cartoons" -> null
+                "Movies" -> TmdbMediaType.MOVIE
+                "TV Series" -> TmdbMediaType.TV
+                else -> when (mode) {
+                    ExploreMode.TV -> TmdbMediaType.TV
+                    ExploreMode.ANIME_CARTOONS -> null
+                    else -> TmdbMediaType.MOVIE
+                }
+            }
+            val isCartoonSearch = filters.contentType == "Cartoons" || (mode == ExploreMode.ANIME_CARTOONS && filters.contentType == "Default")
+            val res = tmdbRepo.searchPaged(
+                query = query,
+                mediaTypeFilter = effectiveType,
+                languageIso = filters.languageIso,
+                dubbedLanguageIso = filters.dubbedLanguageIso,
+                genreId = if (mode == ExploreMode.ANIME_CARTOONS && filters.genreId.isBlank()) "16" else filters.genreId,
+                ottProviderId = filters.ottProviderId,
+                ageRating = filters.ageRating,
+                releaseEra = filters.releaseEra,
+                sortBy = filters.sortBy,
+                specialStatus = filters.specialStatus,
+                animeOnly = filters.contentType == "Anime",
+                cartoonOnly = isCartoonSearch,
+                filterAdult = uiState.value.filter18Plus,
+                page = nextPage
+            )
+            res.onSuccess { (items, hasMore) ->
+                val merged = (_searchResults.value + items).distinctBy { it.key }
+                _searchResults.value = merged
+                _searchPage.value = nextPage
+                _hasMoreSearchResults.value = hasMore && items.isNotEmpty()
+            }.onFailure {
+                showSnack("Could not load more results")
+            }
+            _isLoadingMoreSearch.value = false
         }
     }
 
@@ -789,49 +944,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _ottError.value = null
     }
 
-    fun saveWatchMemberships(item: MediaItem, status: WatchStatus, collectionIds: Set<String>) {
+    fun saveWatchMemberships(
+        item: MediaItem,
+        status: WatchStatus,
+        collectionIds: Set<String>,
+        saveToNotes: Boolean = true
+    ) {
         val profile = uiState.value.activeProfile ?: return
         viewModelScope.launch {
             localRepo.syncTitleMemberships(profile.id, item, status, collectionIds, uiState.value.customCollections)
-            val now = System.currentTimeMillis()
-            if (status == WatchStatus.WATCHED) {
+            val isSavedInCollection = status != WatchStatus.NONE || collectionIds.isNotEmpty()
+            if (isSavedInCollection || saveToNotes) {
+                val now = System.currentTimeMillis()
+                val (noteId, noteTitle, noteColor) = defaultNoteTarget(profile.id, item.mediaType)
+                val matchingDetail = _detailState.value?.takeIf { it.item.key == item.key }
                 autoAttachStickersToNote(
                     profileId = profile.id,
-                    noteId = "auto_watched_${profile.id}",
-                    noteTitle = "Movies Collection — Watched",
-                    tag = "Watched Log",
-                    colorKey = NoteColorTheme.AMBER.id,
-                    itemsWithDates = listOf(item to now),
-                    isWatched = true
-                )
-            } else if (status == WatchStatus.PLAN_TO_WATCH) {
-                autoAttachStickersToNote(
-                    profileId = profile.id,
-                    noteId = "auto_watchlist_${profile.id}",
-                    noteTitle = "Movies Collection — Watchlist",
-                    tag = "Watchlist",
-                    colorKey = NoteColorTheme.INDIGO.id,
-                    itemsWithDates = listOf(item to now),
-                    isWatched = false
-                )
-            }
-            collectionIds.forEach { cid ->
-                val colName = uiState.value.customCollections.firstOrNull { it.id == cid }?.name ?: "Collection"
-                autoAttachStickersToNote(
-                    profileId = profile.id,
-                    noteId = "auto_col_$cid",
-                    noteTitle = "Movies Collection — $colName",
-                    tag = "Watched Log",
-                    colorKey = NoteColorTheme.PLUM.id,
-                    itemsWithDates = listOf(item to now),
-                    isWatched = status == WatchStatus.WATCHED
+                    noteId = noteId,
+                    noteTitle = noteTitle,
+                    tag = noteTitle,
+                    colorKey = noteColor,
+                    itemsWithStatus = listOf(Triple(item, now, status == WatchStatus.WATCHED)),
+                    logoUrl = matchingDetail?.titleLogoUrl,
+                    trailerYoutubeKey = matchingDetail?.trailerYoutubeKey,
+                    trailerDirectUrl = matchingDetail?.trailerDirectUrl
                 )
             }
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
-            val addedToNotes = status != WatchStatus.NONE || collectionIds.isNotEmpty()
+            val targetNoteLabel = if (item.mediaType == TmdbMediaType.TV) "Series" else "Movies"
             showSnack(
-                if (addedToNotes) "Saved & added sticker to Notes!"
-                else "Saved to ${profile.name}'s collections"
+                if (isSavedInCollection) "Saved to Collection & \"$targetNoteLabel\" note!"
+                else "Updated in ${profile.name}'s collections"
             )
             loadRecommendations()
         }
@@ -841,30 +984,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val profile = uiState.value.activeProfile ?: return
         viewModelScope.launch {
             localRepo.setWatchStatus(profile.id, item, status)
-            val now = System.currentTimeMillis()
-            if (status == WatchStatus.WATCHED) {
-                autoAttachStickersToNote(
-                    profileId = profile.id,
-                    noteId = "auto_watched_${profile.id}",
-                    noteTitle = "Movies Collection — Watched",
-                    tag = "Watched Log",
-                    colorKey = NoteColorTheme.AMBER.id,
-                    itemsWithDates = listOf(item to now),
-                    isWatched = true
-                )
-            } else if (status == WatchStatus.PLAN_TO_WATCH) {
-                autoAttachStickersToNote(
-                    profileId = profile.id,
-                    noteId = "auto_watchlist_${profile.id}",
-                    noteTitle = "Movies Collection — Watchlist",
-                    tag = "Watchlist",
-                    colorKey = NoteColorTheme.INDIGO.id,
-                    itemsWithDates = listOf(item to now),
-                    isWatched = false
-                )
+            if (status != WatchStatus.NONE) {
+                syncCollectionToDefaultNotes(profile.id)
             }
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
-            showSnack(if (status == WatchStatus.NONE) "Removed" else "Moved to ${status.label} & stuck in Notes!")
+            showSnack(if (status == WatchStatus.NONE) "Removed" else "Moved to ${status.label}")
             loadRecommendations()
         }
     }
@@ -894,51 +1018,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showSnack("Select Watched, Watchlist, or a collection")
                 return@launch
             }
+            // Save strictly to Collection + auto-sync only into default "Movies" / "Series" notes (never create franchise notes)
             localRepo.addAllTitlesToCollection(profile.id, items, status, targetId)
-            val now = System.currentTimeMillis()
-            val stamped = items.map { it to now }
-            if (status == WatchStatus.WATCHED) {
-                autoAttachStickersToNote(
-                    profileId = profile.id,
-                    noteId = "auto_watched_${profile.id}",
-                    noteTitle = "Movies Collection — Watched",
-                    tag = "Watched Log",
-                    colorKey = NoteColorTheme.AMBER.id,
-                    itemsWithDates = stamped,
-                    isWatched = true
-                )
-            } else if (status == WatchStatus.PLAN_TO_WATCH) {
-                autoAttachStickersToNote(
-                    profileId = profile.id,
-                    noteId = "auto_watchlist_${profile.id}",
-                    noteTitle = "Movies Collection — Watchlist",
-                    tag = "Watchlist",
-                    colorKey = NoteColorTheme.INDIGO.id,
-                    itemsWithDates = stamped,
-                    isWatched = false
-                )
-            }
-            if (!targetId.isNullOrBlank()) {
-                val colLabel = newCollectionName?.trim()?.takeIf { it.isNotBlank() }
-                    ?: uiState.value.customCollections.firstOrNull { it.id == targetId }?.name
-                    ?: "Collection"
-                autoAttachStickersToNote(
-                    profileId = profile.id,
-                    noteId = "auto_col_$targetId",
-                    noteTitle = "Movies Collection — $colLabel",
-                    tag = "Watched Log",
-                    colorKey = NoteColorTheme.PLUM.id,
-                    itemsWithDates = stamped,
-                    isWatched = status == WatchStatus.WATCHED
-                )
-            }
+            syncCollectionToDefaultNotes(profile.id)
             _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
             val label = when {
                 !newCollectionName.isNullOrBlank() -> "\"${newCollectionName.trim()}\""
                 !targetId.isNullOrBlank() -> uiState.value.customCollections.firstOrNull { it.id == targetId }?.name ?: "collection"
                 else -> status.label
             }
-            showSnack("Added ${items.size} titles to $label & stickers to Notes!")
+            showSnack("Added ${items.size} titles to $label")
             loadRecommendations()
         }
     }
@@ -947,6 +1036,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val profile = uiState.value.activeProfile ?: return
         viewModelScope.launch {
             localRepo.setEpisodeWatched(profile.id, item, season, episode, watched)
+            if (watched) {
+                syncCollectionToDefaultNotes(profile.id)
+            }
         }
     }
 
@@ -983,8 +1075,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addTitleToCollection(colId: String, item: MediaItem) {
+        val profile = uiState.value.activeProfile
         viewModelScope.launch {
             localRepo.addTitleToCollection(colId, item)
+            if (profile != null) {
+                syncCollectionToDefaultNotes(profile.id)
+            }
             showSnack("Added ${item.title}")
         }
     }
@@ -1006,6 +1102,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun switchProfile(profileId: String) {
         viewModelScope.launch {
             localRepo.setActiveProfileId(profileId)
+            syncCollectionToDefaultNotes(profileId)
             showSnack("Switched profile")
             loadHomeFeeds()
             loadRecommendations()
@@ -1035,8 +1132,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 preferredSeriesLanguagesCsv = prefMovieLangs.joinToString(",").ifBlank { "ta,en" },
                 themeMode = "dark",
                 accentPreset = "emerald",
-                ageFilterEnabled = false,
-                maxAllowedAgeTier = "Adult",
+                ageFilterEnabled = true,
+                maxAllowedAgeTier = "16+",
                 isOwner = false,
                 pinSaltBase64 = hashed?.saltBase64,
                 pinHashBase64 = hashed?.hashBase64
@@ -1277,7 +1374,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             localRepo.saveStickerCropBitmap(item.key, bitmap)
                 .onSuccess { path ->
-                    val noteId = "auto_watched_${profile.id}"
+                    val (noteId, noteTitle, noteColor) = defaultNoteTarget(profile.id, item.mediaType)
                     val existingNote = localRepo.observeNotes(profile.id).first().firstOrNull { it.id == noteId }
                     val currentStickers = existingNote?.let { NoteCodec.parseStickers(it.stickersJson) }.orEmpty()
                     val byKey = linkedMapOf<String, MovieStickerAttachment>()
@@ -1301,10 +1398,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val updatedNote = (existingNote ?: MovieNoteEntity(
                         id = noteId,
                         profileId = profile.id,
-                        title = "Movies Collection — Watched",
+                        title = noteTitle,
                         content = "",
-                        colorKey = NoteColorTheme.AMBER.id,
-                        tag = "Watched Log",
+                        colorKey = noteColor,
+                        tag = noteTitle,
                         isPinned = true,
                         createdAtMillis = now,
                         updatedAtMillis = now
@@ -1314,7 +1411,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     localRepo.saveNote(updatedNote)
                     _storageUsedKb.value = localRepo.getLocalStorageSummaryKb()
-                    showSnack("Cut & saved ${item.title} sticker to Notes!")
+                    showSnack("Cut & saved ${item.title} sticker to \"$noteTitle\" note!")
                 }
                 .onFailure {
                     showSnack("Could not save poster cutout")
@@ -1335,6 +1432,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             localRepo.saveNote(copy)
             showSnack("Note duplicated")
         }
+    }
+
+    fun searchMoviesForNote(query: String) {
+        val clean = query.trim()
+        noteSearchJob?.cancel()
+        if (clean.isBlank()) {
+            _noteMovieSearchResults.value = emptyList()
+            _isSearchingNoteMovies.value = false
+            _noteMovieSearchError.value = null
+            return
+        }
+        noteSearchJob = viewModelScope.launch {
+            _isSearchingNoteMovies.value = true
+            _noteMovieSearchError.value = null
+            kotlinx.coroutines.delay(280L)
+            val res = tmdbRepo.searchPaged(
+                query = clean,
+                mediaTypeFilter = null,
+                languageIso = "",
+                genreId = "",
+                ottProviderId = "",
+                ageRating = "All",
+                filterAdult = uiState.value.filter18Plus,
+                page = 1
+            )
+            res.onSuccess { (items, _) ->
+                _noteMovieSearchResults.value = items
+            }.onFailure { err ->
+                _noteMovieSearchResults.value = emptyList()
+                _noteMovieSearchError.value = err.message ?: "Offline — you can still add \"$clean\" directly"
+            }
+            _isSearchingNoteMovies.value = false
+        }
+    }
+
+    fun clearNoteMovieSearch() {
+        noteSearchJob?.cancel()
+        _noteMovieSearchResults.value = emptyList()
+        _isSearchingNoteMovies.value = false
+        _noteMovieSearchError.value = null
+    }
+
+    suspend fun resolveStickerOfficialMedia(sticker: MovieStickerAttachment): MovieStickerAttachment {
+        val mType = if (sticker.mediaType == "tv") TmdbMediaType.TV else TmdbMediaType.MOVIE
+        val media = tmdbRepo.resolveStickerOfficialMedia(sticker.title, sticker.tmdbId, mType)
+        return sticker.copy(
+            tmdbId = if (sticker.tmdbId <= 0 && media.resolvedTmdbId != null) media.resolvedTmdbId else sticker.tmdbId,
+            posterUrl = sticker.posterUrl ?: media.posterUrl,
+            logoUrl = if (media.tmdbVerified) media.logoUrl else (sticker.logoUrl ?: media.logoUrl),
+            trailerYoutubeKey = if (media.tmdbVerified && media.trailerYoutubeKey != null) media.trailerYoutubeKey else (sticker.trailerYoutubeKey ?: media.trailerYoutubeKey),
+            trailerDirectUrl = media.trailerDirectUrl ?: sticker.trailerDirectUrl
+        )
+    }
+
+    fun getCachedTrailerUrl(item: MediaItem): String? =
+        _detailState.value?.takeIf { it.item.key == item.key }?.trailerDirectUrl
+            ?: tmdbRepo.getCachedDirectTrailer(item.key)
+
+    suspend fun resolveTrailerUrlForRift(item: MediaItem): String? {
+        val current = _detailState.value?.takeIf { it.item.key == item.key }
+        return current?.trailerDirectUrl
+            ?: tmdbRepo.getCachedDirectTrailer(item.key)
+            ?: tmdbRepo.resolveQuickTrailerUrl(item)
     }
 
     fun showSnack(msg: String) { _snackMessage.value = msg }

@@ -228,7 +228,7 @@ fun CollectionScreenV2(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Sticker Note",
+                                text = "Open Notes",
                                 color = colors.onBackground,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,

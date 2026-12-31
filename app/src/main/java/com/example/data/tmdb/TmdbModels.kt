@@ -61,6 +61,7 @@ data class TmdbDetailDto(
     val similar: TmdbPagedResponse? = null,
     val recommendations: TmdbPagedResponse? = null,
     val translations: TmdbTranslationsWrapper? = null,
+    val images: TmdbImagesWrapper? = null,
     val seasons: List<TmdbSeasonSummaryDto> = emptyList()
 )
 
@@ -126,6 +127,22 @@ data class TmdbVideoDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class TmdbImagesWrapper(
+    val backdrops: List<TmdbImageDto> = emptyList(),
+    val logos: List<TmdbImageDto> = emptyList(),
+    val posters: List<TmdbImageDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbImageDto(
+    @Json(name = "file_path") val filePath: String = "",
+    @Json(name = "iso_639_1") val iso: String? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    @Json(name = "vote_average") val voteAverage: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
 data class TmdbCreditsWrapper(
     val cast: List<TmdbCastDto> = emptyList(),
     val crew: List<TmdbCrewDto> = emptyList()
@@ -155,6 +172,8 @@ data class TmdbWatchProvidersWrapper(
 data class TmdbCountryProvidersDto(
     val link: String? = null,
     val flatrate: List<TmdbProviderDto> = emptyList(),
+    val free: List<TmdbProviderDto> = emptyList(),
+    val ads: List<TmdbProviderDto> = emptyList(),
     val rent: List<TmdbProviderDto> = emptyList(),
     val buy: List<TmdbProviderDto> = emptyList()
 )
